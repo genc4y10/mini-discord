@@ -65,6 +65,7 @@ export default function App() {
   // UI chrome
   const [showMembers, setShowMembers] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobileMembersOpen, setMobileMembersOpen] = useState(false);
   const [modal, setModal] = useState<
     | null
     | { type: 'server' }
@@ -677,7 +678,7 @@ export default function App() {
       {/* Server Rail */}
       <nav
         aria-label="Sunucular"
-        className="w-[68px] shrink-0 h-full bg-[#111318] border-r border-[#232834] flex flex-col items-center py-3 gap-2 overflow-y-auto chat-scroll"
+        className="w-[60px] sm:w-[68px] shrink-0 h-full bg-[#111318] border-r border-[#232834] flex flex-col items-center pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] gap-2 overflow-y-auto chat-scroll"
       >
         <button
           type="button"
@@ -738,9 +739,9 @@ export default function App() {
       </nav>
 
       {/* Channels / DMs Column */}
-      <aside className="w-[244px] shrink-0 h-full bg-[#171A21] border-r border-[#2B313E] flex flex-col">
+      <aside className="flex-1 min-w-0 sm:flex-none sm:w-[244px] shrink-0 h-full bg-[#171A21] border-r border-[#2B313E] flex flex-col">
         {/* Sidebar Header */}
-        <div className="h-14 shrink-0 px-4 border-b border-[#2B313E] flex items-center justify-between gap-2">
+        <div className="min-h-14 shrink-0 px-4 pt-[env(safe-area-inset-top)] border-b border-[#2B313E] flex items-center justify-between gap-2">
           <span className="text-[15px] font-semibold text-white truncate">
             {viewMode === 'dm' ? 'Özel Mesajlar' : currentServer?.name ?? 'Sunucu Seç'}
           </span>
@@ -984,29 +985,30 @@ export default function App() {
             <LogOut className="w-4 h-4" />
           </button>
         </div>
+        <div className="shrink-0 h-[env(safe-area-inset-bottom)] bg-[#12151B]" />
       </aside>
     </div>
   );
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[#1E222B] text-[#E6E9F0]">
+    <div className="h-dvh w-full max-w-[100vw] overflow-hidden flex bg-[#1E222B] text-[#E6E9F0]">
       {/* Desktop Sidebar */}
       <div className="hidden lg:flex h-full shrink-0">{sidebarContent}</div>
 
-      {/* Mobile Drawer */}
+      {/* Mobile Sidebar Drawer */}
       {mobileNavOpen && (
         <div
-          className="lg:hidden fixed inset-0 z-40 bg-black/60 flex"
+          className="lg:hidden fixed inset-0 z-40 bg-black/65 flex"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setMobileNavOpen(false);
           }}
         >
-          <div className="h-full shadow-2xl">{sidebarContent}</div>
+          <div className="h-full w-[min(320px,calc(100vw-40px))] shadow-2xl">{sidebarContent}</div>
         </div>
       )}
 
       {/* Main Content */}
-      <main className="flex-1 min-w-0 h-full flex">
+      <main className="flex-1 min-w-0 h-full flex overflow-hidden">
         {showVoiceStage && activeVoiceChannel ? (
           <VoiceStage
             channelName={activeVoiceChannel.name}
@@ -1018,6 +1020,7 @@ export default function App() {
             onToggleMute={toggleMute}
             onToggleDeafen={toggleDeafen}
             onLeave={leaveVoiceChannel}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
           />
         ) : activeTextChannel ? (
           <MessageArea
@@ -1029,8 +1032,14 @@ export default function App() {
             messages={activeMessages}
             loadingMessages={loadingMessages}
             typingNames={activeTypingNames}
-            showMembers={showMembers}
-            onToggleMembers={() => setShowMembers((v) => !v)}
+            showMembers={showMembers || mobileMembersOpen}
+            onToggleMembers={() => {
+              if (window.innerWidth < 1280) {
+                setMobileMembersOpen((v) => !v);
+              } else {
+                setShowMembers((v) => !v);
+              }
+            }}
             onOpenMobileNav={() => setMobileNavOpen(true)}
             onOpenInvite={viewMode === 'server' && currentServer ? () => setModal({ type: 'invite' }) : undefined}
             onSendMessage={async ({ content, attachment, replyToId }) => {
@@ -1085,67 +1094,155 @@ export default function App() {
           </div>
         )}
 
-        {/* Right Members Sidebar */}
-        {viewMode === 'server' && currentServer && showMembers && !showVoiceStage && (
-          <aside className="hidden xl:flex w-[236px] shrink-0 h-full bg-[#171A21] border-l border-[#2B313E] flex-col">
-            <div className="h-14 shrink-0 px-4 border-b border-[#2B313E] flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#9AA4B8]">
-                Üyeler · {currentServer.members.length}
-              </span>
-            </div>
-            <div className="flex-1 overflow-y-auto chat-scroll p-3 space-y-5">
-              {onlineMembers.length > 0 && (
-                <div>
-                  <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
-                    Çevrimiçi · {onlineMembers.length}
-                  </div>
-                  <div className="space-y-0.5">
-                    {onlineMembers.map((member) => (
-                      <button
-                        key={member.id}
-                        type="button"
-                        onClick={() => (member.id === user.id ? setModal({ type: 'profile' }) : void handleOpenDm(member))}
-                        className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left transition-colors"
-                      >
-                        <Avatar name={member.displayName} color={member.color} size="sm" online showPresence />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-sm font-medium text-[#E2E6EF] truncate">
-                            {member.displayName}
-                          </div>
-                          {member.statusText && (
-                            <div className="text-[11px] text-[#7F8B9F] truncate">{member.statusText}</div>
-                          )}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
+        {/* Right Members Sidebar (desktop) & Drawer (mobile/tablet) */}
+        {viewMode === 'server' && currentServer && !showVoiceStage && (
+          <>
+            {showMembers && (
+              <aside className="hidden xl:flex w-[236px] shrink-0 h-full bg-[#171A21] border-l border-[#2B313E] flex-col">
+                <div className="h-14 shrink-0 px-4 border-b border-[#2B313E] flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#9AA4B8]">
+                    Üyeler · {currentServer.members.length}
+                  </span>
                 </div>
-              )}
+                <div className="flex-1 overflow-y-auto chat-scroll p-3 space-y-5">
+                  {onlineMembers.length > 0 && (
+                    <div>
+                      <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
+                        Çevrimiçi · {onlineMembers.length}
+                      </div>
+                      <div className="space-y-0.5">
+                        {onlineMembers.map((member) => (
+                          <button
+                            key={member.id}
+                            type="button"
+                            onClick={() => (member.id === user.id ? setModal({ type: 'profile' }) : void handleOpenDm(member))}
+                            className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left transition-colors"
+                          >
+                            <Avatar name={member.displayName} color={member.color} size="sm" online showPresence />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-sm font-medium text-[#E2E6EF] truncate">
+                                {member.displayName}
+                              </div>
+                              {member.statusText && (
+                                <div className="text-[11px] text-[#7F8B9F] truncate">{member.statusText}</div>
+                              )}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
-              {offlineMembers.length > 0 && (
-                <div>
-                  <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
-                    Çevrimdışı · {offlineMembers.length}
-                  </div>
-                  <div className="space-y-0.5">
-                    {offlineMembers.map((member) => (
-                      <button
-                        key={member.id}
-                        type="button"
-                        onClick={() => void handleOpenDm(member)}
-                        className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left opacity-65 hover:opacity-100 transition-all"
-                      >
-                        <Avatar name={member.displayName} color={member.color} size="sm" online={false} showPresence />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-sm text-[#B7C0D1] truncate">{member.displayName}</div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
+                  {offlineMembers.length > 0 && (
+                    <div>
+                      <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
+                        Çevrimdışı · {offlineMembers.length}
+                      </div>
+                      <div className="space-y-0.5">
+                        {offlineMembers.map((member) => (
+                          <button
+                            key={member.id}
+                            type="button"
+                            onClick={() => void handleOpenDm(member)}
+                            className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left opacity-65 hover:opacity-100 transition-all"
+                          >
+                            <Avatar name={member.displayName} color={member.color} size="sm" online={false} showPresence />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-sm text-[#B7C0D1] truncate">{member.displayName}</div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </aside>
+              </aside>
+            )}
+
+            {mobileMembersOpen && (
+              <div
+                className="xl:hidden fixed inset-0 z-40 bg-black/65 flex justify-end"
+                onMouseDown={(e) => {
+                  if (e.target === e.currentTarget) setMobileMembersOpen(false);
+                }}
+              >
+                <aside className="w-[min(280px,calc(100vw-48px))] h-full bg-[#171A21] border-l border-[#2B313E] flex flex-col shadow-2xl">
+                  <div className="min-h-14 shrink-0 px-4 pt-[env(safe-area-inset-top)] border-b border-[#2B313E] flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#9AA4B8]">
+                      Üyeler · {currentServer.members.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMobileMembersOpen(false)}
+                      aria-label="Üyeleri kapat"
+                      className="p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto chat-scroll p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-5">
+                    {onlineMembers.length > 0 && (
+                      <div>
+                        <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
+                          Çevrimiçi · {onlineMembers.length}
+                        </div>
+                        <div className="space-y-0.5">
+                          {onlineMembers.map((member) => (
+                            <button
+                              key={member.id}
+                              type="button"
+                              onClick={() => {
+                                setMobileMembersOpen(false);
+                                if (member.id === user.id) setModal({ type: 'profile' });
+                                else void handleOpenDm(member);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left transition-colors"
+                            >
+                              <Avatar name={member.displayName} color={member.color} size="sm" online showPresence />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-sm font-medium text-[#E2E6EF] truncate">
+                                  {member.displayName}
+                                </div>
+                                {member.statusText && (
+                                  <div className="text-[11px] text-[#7F8B9F] truncate">{member.statusText}</div>
+                                )}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {offlineMembers.length > 0 && (
+                      <div>
+                        <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
+                          Çevrimdışı · {offlineMembers.length}
+                        </div>
+                        <div className="space-y-0.5">
+                          {offlineMembers.map((member) => (
+                            <button
+                              key={member.id}
+                              type="button"
+                              onClick={() => {
+                                setMobileMembersOpen(false);
+                                void handleOpenDm(member);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left opacity-65 hover:opacity-100 transition-all"
+                            >
+                              <Avatar name={member.displayName} color={member.color} size="sm" online={false} showPresence />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-sm text-[#B7C0D1] truncate">{member.displayName}</div>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </aside>
+              </div>
+            )}
+          </>
         )}
       </main>
 

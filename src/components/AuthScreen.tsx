@@ -81,12 +81,12 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   }
 
   return (
-    <div className="min-h-screen h-full w-full bg-[#111318] text-[#E6E9F0] flex items-center justify-center p-6 overflow-y-auto">
-      <div className="w-full max-w-[960px] grid grid-cols-1 lg:grid-cols-12 bg-[#171A21] border border-[#2B313E] rounded-2xl overflow-hidden shadow-2xl">
+    <div className="min-h-dvh h-dvh w-full bg-[#111318] text-[#E6E9F0] flex items-start sm:items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6 overflow-y-auto">
+      <div className="w-full max-w-[960px] grid grid-cols-1 lg:grid-cols-12 bg-[#171A21] border border-[#2B313E] rounded-2xl overflow-hidden shadow-2xl my-auto">
         {/* Left info panel */}
-        <div className="lg:col-span-6 p-8 lg:p-10 flex flex-col justify-between bg-[#14171E] border-b lg:border-b-0 lg:border-r border-[#2B313E]">
+        <div className="order-2 lg:order-1 lg:col-span-6 p-6 sm:p-8 lg:p-10 flex flex-col justify-between bg-[#14171E] border-t lg:border-t-0 lg:border-r border-[#2B313E]">
           <div>
-            <div className="flex items-center gap-3 mb-10">
+            <div className="flex items-center gap-3 mb-6 lg:mb-10">
               <div className="w-9 h-9 rounded-xl bg-[#4F6BF6] flex items-center justify-center shrink-0">
                 <MessageSquare className="w-5 h-5 text-white" />
               </div>
@@ -147,8 +147,14 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         </div>
 
         {/* Right auth form */}
-        <div className="lg:col-span-6 p-8 lg:p-10 flex flex-col justify-center">
-          <div className="flex items-center gap-1 p-1 bg-[#111318] border border-[#2B313E] rounded-lg mb-7">
+        <div className="order-1 lg:order-2 lg:col-span-6 p-6 sm:p-8 lg:p-10 flex flex-col justify-center">
+          <div className="flex items-center gap-2.5 mb-5 lg:hidden">
+            <div className="w-8 h-8 rounded-lg bg-[#4F6BF6] flex items-center justify-center shrink-0">
+              <MessageSquare className="w-4 h-4 text-white" />
+            </div>
+            <span className="text-base font-semibold tracking-tight text-white">Mini Discord</span>
+          </div>
+          <div className="flex items-center gap-1 p-1 bg-[#111318] border border-[#2B313E] rounded-lg mb-6 lg:mb-7">
             <button
               type="button"
               onClick={() => {
@@ -201,7 +207,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="ornek.kullanici"
-                className="w-full px-3.5 py-2.5 text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6] transition-colors"
+                className="w-full px-3.5 py-2.5 text-base sm:text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6] transition-colors"
               />
             </div>
 
@@ -216,7 +222,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Sohbette görünecek adın"
-                  className="w-full px-3.5 py-2.5 text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6] transition-colors"
+                  className="w-full px-3.5 py-2.5 text-base sm:text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6] transition-colors"
                 />
               </div>
             )}
@@ -233,7 +239,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="En az 6 karakter"
-                className="w-full px-3.5 py-2.5 text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6] transition-colors"
+                className="w-full px-3.5 py-2.5 text-base sm:text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6] transition-colors"
               />
             </div>
 

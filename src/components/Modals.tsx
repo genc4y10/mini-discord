@@ -20,8 +20,8 @@ function ModalFrame({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md bg-[#171A21] border border-[#2B313E] rounded-2xl shadow-2xl overflow-hidden">
-        <div className="flex items-start justify-between gap-4 px-6 pt-6 pb-4">
+      <div className="w-full max-w-md max-h-[90dvh] flex flex-col bg-[#171A21] border border-[#2B313E] rounded-2xl shadow-2xl overflow-hidden">
+        <div className="flex items-start justify-between gap-4 px-5 sm:px-6 pt-5 sm:pt-6 pb-4 shrink-0">
           <div>
             <h2 className="text-lg font-semibold text-white">{title}</h2>
             {subtitle && <p className="text-sm text-[#9AA4B8] mt-1">{subtitle}</p>}
@@ -35,7 +35,7 @@ function ModalFrame({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="px-6 pb-6">{children}</div>
+        <div className="px-5 sm:px-6 pb-5 sm:pb-6 overflow-y-auto flex-1">{children}</div>
       </div>
     </div>
   );

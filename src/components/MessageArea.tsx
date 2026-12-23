@@ -185,13 +185,13 @@ export function MessageArea({
   return (
     <div className="flex flex-col h-full min-w-0 flex-1 bg-[#1E222B]">
       {/* Channel Top Bar */}
-      <header className="h-14 shrink-0 px-4 border-b border-[#2B313E] flex items-center justify-between gap-4 bg-[#1E222B]">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="min-h-14 shrink-0 px-3 sm:px-4 pt-[env(safe-area-inset-top)] border-b border-[#2B313E] flex items-center justify-between gap-2 sm:gap-4 bg-[#1E222B]">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
           <button
             type="button"
             onClick={onOpenMobileNav}
             aria-label="Menüyü aç"
-            className="lg:hidden p-1.5 -ml-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+            className="lg:hidden p-1.5 -ml-1 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors shrink-0"
           >
             <Menu className="w-5 h-5" />
           </button>
@@ -210,7 +210,7 @@ export function MessageArea({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {searchOpen ? (
             <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#111318] border border-[#2B313E] rounded-lg">
               <Search className="w-3.5 h-3.5 text-[#7B879E] shrink-0" />
@@ -219,8 +219,8 @@ export function MessageArea({
                 autoFocus
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Mesajlarda ara..."
-                className="w-32 sm:w-44 bg-transparent text-xs text-white placeholder-[#5F697D] focus:outline-none"
+                placeholder="Ara..."
+                className="w-24 sm:w-44 bg-transparent text-base sm:text-xs text-white placeholder-[#5F697D] focus:outline-none"
               />
               <button
                 type="button"
@@ -275,7 +275,7 @@ export function MessageArea({
       </header>
 
       {/* Message Timeline */}
-      <div className="flex-1 overflow-y-auto chat-scroll px-4 sm:px-6 py-4">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden chat-scroll px-3 sm:px-6 py-3 sm:py-4">
         {loadingMessages ? (
           <div className="space-y-5 py-4">
             {[0, 1, 2].map((i) => (
@@ -506,13 +506,13 @@ export function MessageArea({
                               href={safeImageUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-block mt-2 rounded-xl overflow-hidden border border-[#2B313E] max-w-sm"
+                              className="inline-block mt-2 rounded-xl overflow-hidden border border-[#2B313E] max-w-full sm:max-w-sm"
                             >
                               <img
                                 src={safeImageUrl}
                                 alt={msg.attachment.name}
                                 referrerPolicy="no-referrer"
-                                className="max-h-72 w-auto object-cover bg-[#111318]"
+                                className="max-h-72 max-w-full w-auto object-cover bg-[#111318]"
                               />
                             </a>
                           )}
@@ -521,7 +521,7 @@ export function MessageArea({
                             <a
                               href={safeFileUrl}
                               download={msg.attachment.name}
-                              className="mt-2 inline-flex items-center gap-3 px-3.5 py-2.5 bg-[#171A21] border border-[#2B313E] hover:border-[#4F6BF6] rounded-xl transition-colors max-w-sm"
+                              className="mt-2 inline-flex items-center gap-3 px-3.5 py-2.5 bg-[#171A21] border border-[#2B313E] hover:border-[#4F6BF6] rounded-xl transition-colors max-w-full sm:max-w-sm"
                             >
                               <FileText className="w-5 h-5 text-[#6F86FF] shrink-0" />
                               <div className="min-w-0">
@@ -571,7 +571,7 @@ export function MessageArea({
       </div>
 
       {/* Composer */}
-      <div className="shrink-0 px-4 sm:px-6 pb-4 pt-1">
+      <div className="shrink-0 px-3 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1">
         {typingNames.length > 0 && (
           <div className="text-[11px] text-[#8F9BB2] px-1 pb-1.5 truncate">
             <span className="font-medium text-[#CBD3E1]">{typingNames.join(', ')}</span> yazıyor...
@@ -661,7 +661,7 @@ export function MessageArea({
                 ? `${channel.name} kullanıcısına mesaj yaz...`
                 : `#${channel.name} kanalına mesaj yaz...`
             }
-            className="flex-1 max-h-36 bg-transparent text-sm text-white placeholder-[#7C889E] py-2 px-1 focus:outline-none resize-none leading-relaxed"
+            className="flex-1 min-w-0 max-h-36 bg-transparent text-base sm:text-sm text-white placeholder-[#7C889E] py-2 px-1 focus:outline-none resize-none leading-relaxed"
           />
 
           <div className="relative shrink-0">

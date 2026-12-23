@@ -1,4 +1,4 @@
-import { Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Volume2 } from 'lucide-react';
+import { Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Volume2, Menu } from 'lucide-react';
 import { Avatar } from './Avatar';
 import type { VoiceParticipant } from '../types';
 
@@ -12,6 +12,7 @@ interface VoicePanelProps {
   onToggleMute: () => void;
   onToggleDeafen: () => void;
   onLeave: () => void;
+  onOpenMobileNav: () => void;
 }
 
 export function VoiceBar({
@@ -89,20 +90,32 @@ export function VoiceStage({
   onToggleMute,
   onToggleDeafen,
   onLeave,
+  onOpenMobileNav,
 }: VoicePanelProps) {
   return (
-    <div className="flex flex-col h-full flex-1 bg-[#1E222B]">
-      <header className="h-14 shrink-0 px-5 border-b border-[#2B313E] flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <Volume2 className="w-5 h-5 text-emerald-400" />
-          <h1 className="text-[15px] font-semibold text-white">{channelName}</h1>
-          <span className="text-xs text-[#7F8B9F] border-l border-[#2B313E] pl-3">
+    <div className="flex flex-col h-full min-w-0 flex-1 bg-[#1E222B]">
+      <header className="min-h-14 shrink-0 px-3 sm:px-5 pt-[env(safe-area-inset-top)] border-b border-[#2B313E] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onOpenMobileNav}
+            aria-label="Menüyü aç"
+            className="lg:hidden p-1.5 -ml-1 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors shrink-0"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <Volume2 className="w-5 h-5 text-emerald-400 shrink-0" />
+          <h1 className="text-[15px] font-semibold text-white truncate">{channelName}</h1>
+          <span className="hidden sm:inline text-xs text-[#7F8B9F] border-l border-[#2B313E] pl-3 whitespace-nowrap">
             {participants.length} kişi · {livekitConfigured ? 'LiveKit' : 'WebRTC P2P'}
           </span>
         </div>
+        <span className="sm:hidden text-xs text-[#7F8B9F] whitespace-nowrap shrink-0">
+          {participants.length} kişi
+        </span>
       </header>
 
-      <div className="flex-1 overflow-y-auto p-6 flex flex-col items-center justify-center">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 pt-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] flex flex-col items-center justify-center">
         {micError && (
           <div className="mb-6 max-w-md w-full px-4 py-3 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl text-center">
             {micError}
@@ -141,11 +154,11 @@ export function VoiceStage({
           ))}
         </div>
 
-        <div className="mt-8 flex items-center gap-3">
+        <div className="mt-6 sm:mt-8 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
           <button
             type="button"
             onClick={onToggleMute}
-            className={`px-4 py-2.5 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
+            className={`px-3.5 sm:px-4 py-2.5 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors whitespace-nowrap ${
               muted
                 ? 'bg-red-500/20 text-red-200 border border-red-500/40'
                 : 'bg-[#252A35] text-white hover:bg-[#2F3645]'
@@ -158,7 +171,7 @@ export function VoiceStage({
           <button
             type="button"
             onClick={onToggleDeafen}
-            className={`px-4 py-2.5 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
+            className={`px-3.5 sm:px-4 py-2.5 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors whitespace-nowrap ${
               deafened
                 ? 'bg-red-500/20 text-red-200 border border-red-500/40'
                 : 'bg-[#252A35] text-white hover:bg-[#2F3645]'
@@ -171,7 +184,7 @@ export function VoiceStage({
           <button
             type="button"
             onClick={onLeave}
-            className="px-4 py-2.5 rounded-xl text-sm font-medium bg-red-600 hover:bg-red-500 text-white flex items-center gap-2 transition-colors"
+            className="px-3.5 sm:px-4 py-2.5 rounded-xl text-sm font-medium bg-red-600 hover:bg-red-500 text-white flex items-center gap-2 transition-colors whitespace-nowrap"
           >
             <PhoneOff className="w-4 h-4" />
             <span>Ayrıl</span>
