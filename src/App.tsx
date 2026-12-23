@@ -1157,7 +1157,7 @@ export default function App() {
       {/* Server Rail */}
       <nav
         aria-label="Sunucular"
-        className="w-[60px] sm:w-[68px] shrink-0 h-full bg-[#111318] border-r border-[#232834] flex flex-col items-center pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] gap-2 overflow-y-auto chat-scroll"
+        className="w-15 sm:w-17 shrink-0 h-full bg-[#111318] border-r border-[#232834] flex flex-col items-center pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] gap-2 overflow-y-auto chat-scroll"
       >
         <button
           type="button"
@@ -1218,7 +1218,7 @@ export default function App() {
       </nav>
 
       {/* Channels / DMs Column */}
-      <aside className="flex-1 min-w-0 sm:flex-none sm:w-[244px] shrink-0 h-full bg-[#171A21] border-r border-[#2B313E] flex flex-col">
+      <aside className="flex-1 min-w-0 sm:flex-none sm:w-61 shrink-0 h-full bg-[#171A21] border-r border-[#2B313E] flex flex-col">
         {/* Sidebar Header */}
         <div className="min-h-14 shrink-0 px-4 pt-[env(safe-area-inset-top)] border-b border-[#2B313E] flex items-center justify-between gap-2">
           <span className="text-[15px] font-semibold text-white truncate">
@@ -1606,7 +1606,7 @@ export default function App() {
         {viewMode === 'server' && currentServer && !showVoiceStage && (
           <>
             {showMembers && (
-              <aside className="hidden xl:flex w-[236px] shrink-0 h-full bg-[#171A21] border-l border-[#2B313E] flex-col">
+              <aside className="hidden xl:flex w-59 shrink-0 h-full bg-[#171A21] border-l border-[#2B313E] flex-col">
                 <div className="h-14 shrink-0 px-4 border-b border-[#2B313E] flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#9AA4B8]">
                     Üyeler · {currentServer.members.length}
