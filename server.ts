@@ -1,0 +1,1420 @@
+import 'dotenv/config';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import http from 'http';
+import path from 'path';
+import fs from 'fs';
+import crypto from 'crypto';
+import multer from 'multer';
+import { Server as SocketIOServer, type Socket } from 'socket.io';
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = '0.0.0.0';
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+// Ephemeral fallback strictly in memory when JWT_SECRET is unset (configure JWT_SECRET in production)
+const JWT_SECRET = process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0
+  ? process.env.JWT_SECRET.trim()
+  : crypto.randomBytes(32).toString('hex');
+
+const LIVEKIT_URL = (process.env.LIVEKIT_URL || '').trim();
+const LIVEKIT_API_KEY = (process.env.LIVEKIT_API_KEY || '').trim();
+const LIVEKIT_API_SECRET = (process.env.LIVEKIT_API_SECRET || '').trim();
+const LIVEKIT_CONFIGURED = Boolean(LIVEKIT_URL && LIVEKIT_API_KEY && LIVEKIT_API_SECRET);
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_PATH = path.resolve(DATA_DIR, 'db.json');
+const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const DIST_DIR = path.resolve(process.cwd(), 'dist');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+// ---------------------------------------------------------------------------
+// Types & Persistence
+// ---------------------------------------------------------------------------
+
+interface DbUser {
+  id: string;
+  username: string;
+  displayName: string;
+  passwordHash: string;
+  color: string;
+  bio: string;
+  statusText: string;
+  createdAt: string;
+}
+
+interface DbServer {
+  id: string;
+  name: string;
+  iconText: string;
+  color: string;
+  ownerId: string;
+  inviteCode: string;
+  memberIds: string[];
+  createdAt: string;
+}
+
+interface DbChannel {
+  id: string;
+  serverId: string | null;
+  name: string;
+  topic: string;
+  type: 'text' | 'voice' | 'dm';
+  memberIds?: string[];
+  createdAt: string;
+}
+
+interface DbAttachment {
+  id: string;
+  name: string;
+  url: string;
+  mimeType: string;
+  size: number;
+  isImage: boolean;
+}
+
+interface DbReaction {
+  emoji: string;
+  userIds: string[];
+}
+
+interface DbMessage {
+  id: string;
+  channelId: string;
+  authorId: string;
+  authorName: string;
+  authorColor: string;
+  content: string;
+  attachment: DbAttachment | null;
+  replyToId: string | null;
+  replyPreview: { authorName: string; content: string } | null;
+  reactions: DbReaction[];
+  editedAt: string | null;
+  isSystem?: boolean;
+  createdAt: string;
+}
+
+interface Database {
+  users: DbUser[];
+  servers: DbServer[];
+  channels: DbChannel[];
+  messages: DbMessage[];
+}
+
+const AVATAR_COLORS = [
+  '#4F6BF6',
+  '#10B981',
+  '#F59E0B',
+  '#EC4899',
+  '#06B6D4',
+  '#8B5CF6',
+  '#EF4444',
+  '#14B8A6',
+];
+
+function pickColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
+}
+
+function makeInviteCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(6);
+  let code = '';
+  for (let i = 0; i < 6; i += 1) {
+    code += alphabet[bytes[i] % alphabet.length];
+  }
+  return code;
+}
+
+function makeInitialDb(): Database {
+  const now = new Date().toISOString();
+  const defaultServerId = 'srv-genel-merkez';
+  const generalChannelId = 'chn-genel';
+  const announceChannelId = 'chn-duyurular';
+  const casualChannelId = 'chn-oyun-sohbet';
+  const voiceChannelId = 'chn-sesli-lobi';
+
+  return {
+    users: [],
+    servers: [
+      {
+        id: defaultServerId,
+        name: 'Genel Merkez',
+        iconText: 'GM',
+        color: '#4F6BF6',
+        ownerId: 'system',
+        inviteCode: 'MERKEZ1',
+        memberIds: [],
+        createdAt: now,
+      },
+    ],
+    channels: [
+      {
+        id: generalChannelId,
+        serverId: defaultServerId,
+        name: 'genel',
+        topic: 'Günlük sohbet, sorular ve hızlı paylaşımlar için ana kanal.',
+        type: 'text',
+        createdAt: now,
+      },
+      {
+        id: announceChannelId,
+        serverId: defaultServerId,
+        name: 'duyurular',
+        topic: 'Önemli güncellemeler ve topluluk notları.',
+        type: 'text',
+        createdAt: now,
+      },
+      {
+        id: casualChannelId,
+        serverId: defaultServerId,
+        name: 'oyun-ve-sohbet',
+        topic: 'Oyun arkadaşları, müzik ve serbest muhabbet.',
+        type: 'text',
+        createdAt: now,
+      },
+      {
+        id: voiceChannelId,
+        serverId: defaultServerId,
+        name: 'Sesli Lobi',
+        topic: 'Anlık sesli sohbet odası.',
+        type: 'voice',
+        createdAt: now,
+      },
+    ],
+    messages: [
+      {
+        id: 'msg-welcome-1',
+        channelId: generalChannelId,
+        authorId: 'system',
+        authorName: 'Mini Discord',
+        authorColor: '#4F6BF6',
+        content: 'Hoş geldin! Mesaj gönderebilir, dosya yükleyebilir, emoji tepkisi bırakabilir veya sol menüden yeni sunucu ve kanallar oluşturabilirsin.',
+        attachment: null,
+        replyToId: null,
+        replyPreview: null,
+        reactions: [],
+        editedAt: null,
+        isSystem: true,
+        createdAt: now,
+      },
+      {
+        id: 'msg-welcome-2',
+        channelId: announceChannelId,
+        authorId: 'system',
+        authorName: 'Mini Discord',
+        authorColor: '#4F6BF6',
+        content: 'Bu sunucuya arkadaşlarını davet etmek için üst çubuktaki davet kodu düğmesini kullanabilirsin: MERKEZ1',
+        attachment: null,
+        replyToId: null,
+        replyPreview: null,
+        reactions: [],
+        editedAt: null,
+        isSystem: true,
+        createdAt: now,
+      },
+    ],
+  };
+}
+
+let db: Database = loadDb();
+
+function loadDb(): Database {
+  try {
+    if (fs.existsSync(DB_PATH)) {
+      const raw = fs.readFileSync(DB_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<Database>;
+      if (
+        Array.isArray(parsed.users) &&
+        Array.isArray(parsed.servers) &&
+        Array.isArray(parsed.channels) &&
+        Array.isArray(parsed.messages)
+      ) {
+        return parsed as Database;
+      }
+    }
+  } catch (err) {
+    console.error('Veritabanı okunamadı, yeni dosya oluşturuluyor:', err);
+  }
+  const initial = makeInitialDb();
+  persistDb(initial);
+  return initial;
+}
+
+function persistDb(snapshot: Database = db): void {
+  const tmpPath = `${DB_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8');
+  fs.renameSync(tmpPath, DB_PATH);
+}
+
+function sanitizeUser(u: DbUser) {
+  return {
+    id: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    color: u.color,
+    bio: u.bio,
+    statusText: u.statusText,
+    createdAt: u.createdAt,
+  };
+}
+
+function makeServerIconText(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+  return name.trim().slice(0, 2).toUpperCase() || 'SN';
+}
+
+function normalizeChannelName(raw: string, type: 'text' | 'voice'): string {
+  const trimmed = raw.trim().slice(0, 40);
+  if (type === 'voice') return trimmed;
+  return trimmed
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9çğıöşü\-_]/gi, '');
+}
+
+// ---------------------------------------------------------------------------
+// Crypto & Auth Helpers
+// ---------------------------------------------------------------------------
+
+function hashPassword(password: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const salt = crypto.randomBytes(16).toString('hex');
+    crypto.scrypt(password, salt, 64, (err, derived) => {
+      if (err) return reject(err);
+      resolve(`${salt}:${derived.toString('hex')}`);
+    });
+  });
+}
+
+function verifyPassword(password: string, stored: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const parts = stored.split(':');
+    if (parts.length !== 2) return resolve(false);
+    const [salt, keyHex] = parts;
+    const expected = Buffer.from(keyHex, 'hex');
+    crypto.scrypt(password, salt, 64, (err, derived) => {
+      if (err || derived.length !== expected.length) return resolve(false);
+      resolve(crypto.timingSafeEqual(derived, expected));
+    });
+  });
+}
+
+function base64UrlEncode(input: string | Buffer): string {
+  return Buffer.from(input)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+function base64UrlDecode(input: string): string {
+  let str = input.replace(/-/g, '+').replace(/_/g, '/');
+  while (str.length % 4) str += '=';
+  return Buffer.from(str, 'base64').toString('utf8');
+}
+
+function signJwt(payload: Record<string, unknown>, secret: string, expiresInSeconds = 60 * 60 * 24 * 7): string {
+  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const nowSec = Math.floor(Date.now() / 1000);
+  const fullPayload = { ...payload, iat: nowSec, exp: nowSec + expiresInSeconds };
+  const body = base64UrlEncode(JSON.stringify(fullPayload));
+  const data = `${header}.${body}`;
+  const sig = base64UrlEncode(crypto.createHmac('sha256', secret).update(data).digest());
+  return `${data}.${sig}`;
+}
+
+function verifyJwt(token: string, secret: string): Record<string, unknown> | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const [header, body, sig] = parts;
+    const data = `${header}.${body}`;
+    const expectedSig = base64UrlEncode(crypto.createHmac('sha256', secret).update(data).digest());
+    const sigBuf = Buffer.from(sig);
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+    const payload = JSON.parse(base64UrlDecode(body)) as Record<string, unknown>;
+    if (typeof payload.exp === 'number' && payload.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+interface AuthedRequest extends Request {
+  user?: DbUser;
+}
+
+function authenticateToken(token: string | undefined): DbUser | null {
+  if (!token) return null;
+  const payload = verifyJwt(token, JWT_SECRET);
+  if (!payload || typeof payload.sub !== 'string') return null;
+  return db.users.find((u) => u.id === payload.sub) ?? null;
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  const user = authenticateToken(token);
+  if (!user) {
+    res.status(401).json({ error: 'Oturum geçersiz veya süresi dolmuş. Lütfen tekrar giriş yapın.' });
+    return;
+  }
+  req.user = user;
+  next();
+}
+
+function canAccessChannel(userId: string, channel: DbChannel): boolean {
+  if (channel.type === 'dm') {
+    return Array.isArray(channel.memberIds) && channel.memberIds.includes(userId);
+  }
+  if (!channel.serverId) return false;
+  const server = db.servers.find((s) => s.id === channel.serverId);
+  return Boolean(server && server.memberIds.includes(userId));
+}
+
+function getAllowedOrigins(): string[] {
+  const list: string[] = [];
+  if (process.env.APP_URL) list.push(process.env.APP_URL.replace(/\/$/, ''));
+  if (process.env.DOMAIN) list.push(`https://${process.env.DOMAIN.replace(/^https?:\/\//, '').replace(/\/$/, '')}`);
+  return list;
+}
+
+// ---------------------------------------------------------------------------
+// File Uploads (strict allowlist, no SVG/HTML to avoid stored XSS)
+// ---------------------------------------------------------------------------
+
+const ALLOWED_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp',
+  '.pdf', '.txt', '.csv', '.zip',
+  '.mp3', '.wav', '.ogg', '.mp4', '.webm',
+]);
+
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_EXTS.has(ext) ? ext : '.bin';
+    cb(null, `${crypto.randomUUID()}${safeExt}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 8 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_EXTS.has(ext)) {
+      return cb(new Error('Desteklenmeyen dosya türü. (İzin verilenler: görsel, PDF, TXT, CSV, ZIP, ses, video)'));
+    }
+    cb(null, true);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Server Setup
+// ---------------------------------------------------------------------------
+
+const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+app.use(express.json({ limit: '1mb' }));
+
+// Security headers (frame-friendly for AI Studio preview iframe)
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+const httpServer = http.createServer(app);
+
+const io = new SocketIOServer(httpServer, {
+  cors: {
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      const allowed = getAllowedOrigins();
+      if (allowed.includes(origin.replace(/\/$/, ''))) return callback(null, true);
+      // Same-origin browser requests inside preview proxies
+      try {
+        const parsed = new URL(origin);
+        if (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.onrender.com')) {
+          return callback(null, true);
+        }
+        if (!IS_PROD && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+          return callback(null, true);
+        }
+      } catch {
+        return callback(null, false);
+      }
+      callback(null, false);
+    },
+    credentials: true,
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Real-Time Presence & Voice Room Tracking
+// ---------------------------------------------------------------------------
+
+interface VoiceMemberState {
+  socketId: string;
+  userId: string;
+  displayName: string;
+  color: string;
+  muted: boolean;
+  deafened: boolean;
+}
+
+const onlineUsers = new Map<string, Set<string>>(); // userId -> socketIds
+const voiceRooms = new Map<string, Map<string, VoiceMemberState>>(); // channelId -> socketId -> state
+
+function getOnlineUserIds(): string[] {
+  return Array.from(onlineUsers.keys());
+}
+
+function getVoiceRoomsSnapshot(): Record<string, VoiceMemberState[]> {
+  const result: Record<string, VoiceMemberState[]> = {};
+  for (const [channelId, members] of voiceRooms.entries()) {
+    if (members.size > 0) {
+      result[channelId] = Array.from(members.values());
+    }
+  }
+  return result;
+}
+
+function broadcastPresence(): void {
+  io.emit('presence:update', { onlineUserIds: getOnlineUserIds() });
+}
+
+function removeSocketFromVoice(socket: Socket): void {
+  for (const [channelId, members] of voiceRooms.entries()) {
+    if (members.has(socket.id)) {
+      members.delete(socket.id);
+      socket.leave(`voice:${channelId}`);
+      if (members.size === 0) {
+        voiceRooms.delete(channelId);
+      }
+      io.emit('voice:update', {
+        channelId,
+        participants: members ? Array.from(members.values()) : [],
+      });
+      socket.to(`voice:${channelId}`).emit('voice:peer-left', { socketId: socket.id });
+    }
+  }
+}
+
+io.use((socket, next) => {
+  const token = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : undefined;
+  const user = authenticateToken(token);
+  if (!user) {
+    return next(new Error('Unauthorized'));
+  }
+  socket.data.userId = user.id;
+  next();
+});
+
+io.on('connection', (socket) => {
+  const userId = socket.data.userId as string;
+  const user = db.users.find((u) => u.id === userId);
+  if (!user) {
+    socket.disconnect(true);
+    return;
+  }
+
+  let sockets = onlineUsers.get(userId);
+  if (!sockets) {
+    sockets = new Set();
+    onlineUsers.set(userId, sockets);
+  }
+  sockets.add(socket.id);
+  socket.join(`user:${userId}`);
+
+  // Join all user's servers for server-level events
+  for (const s of db.servers) {
+    if (s.memberIds.includes(userId)) {
+      socket.join(`server:${s.id}`);
+    }
+  }
+
+  broadcastPresence();
+  socket.emit('voice:snapshot', { rooms: getVoiceRoomsSnapshot() });
+
+  socket.on('channel:join', (channelId: unknown) => {
+    if (typeof channelId !== 'string') return;
+    const channel = db.channels.find((c) => c.id === channelId);
+    if (!channel || !canAccessChannel(userId, channel)) return;
+    socket.join(`channel:${channelId}`);
+  });
+
+  socket.on('channel:leave', (channelId: unknown) => {
+    if (typeof channelId !== 'string') return;
+    socket.leave(`channel:${channelId}`);
+  });
+
+  socket.on('typing:start', (channelId: unknown) => {
+    if (typeof channelId !== 'string') return;
+    const channel = db.channels.find((c) => c.id === channelId);
+    const currentUser = db.users.find((u) => u.id === userId);
+    if (!channel || !currentUser || !canAccessChannel(userId, channel)) return;
+    socket.to(`channel:${channelId}`).emit('typing:update', {
+      channelId,
+      userId,
+      displayName: currentUser.displayName,
+      isTyping: true,
+    });
+  });
+
+  socket.on('typing:stop', (channelId: unknown) => {
+    if (typeof channelId !== 'string') return;
+    const channel = db.channels.find((c) => c.id === channelId);
+    const currentUser = db.users.find((u) => u.id === userId);
+    if (!channel || !currentUser || !canAccessChannel(userId, channel)) return;
+    socket.to(`channel:${channelId}`).emit('typing:update', {
+      channelId,
+      userId,
+      displayName: currentUser.displayName,
+      isTyping: false,
+    });
+  });
+
+  // Built-in WebRTC voice room signaling (works without external LiveKit server)
+  socket.on('voice:join', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown }) => {
+    const channelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
+    const channel = db.channels.find((c) => c.id === channelId && c.type === 'voice');
+    const currentUser = db.users.find((u) => u.id === userId);
+    if (!channel || !currentUser || !canAccessChannel(userId, channel)) return;
+
+    removeSocketFromVoice(socket);
+
+    let room = voiceRooms.get(channelId);
+    if (!room) {
+      room = new Map();
+      voiceRooms.set(channelId, room);
+    }
+
+    const existingPeers = Array.from(room.values());
+    const memberState: VoiceMemberState = {
+      socketId: socket.id,
+      userId,
+      displayName: currentUser.displayName,
+      color: currentUser.color,
+      muted: Boolean(payload?.muted),
+      deafened: Boolean(payload?.deafened),
+    };
+    room.set(socket.id, memberState);
+    socket.join(`voice:${channelId}`);
+
+    socket.emit('voice:peers', { channelId, peers: existingPeers });
+    io.emit('voice:update', { channelId, participants: Array.from(room.values()) });
+  });
+
+  socket.on('voice:leave', () => {
+    removeSocketFromVoice(socket);
+  });
+
+  socket.on('voice:state', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown }) => {
+    const channelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
+    const room = voiceRooms.get(channelId);
+    const state = room?.get(socket.id);
+    if (!room || !state) return;
+    state.muted = Boolean(payload?.muted);
+    state.deafened = Boolean(payload?.deafened);
+    io.emit('voice:update', { channelId, participants: Array.from(room.values()) });
+  });
+
+  socket.on('voice:signal', (payload: { channelId?: unknown; targetSocketId?: unknown; signal?: unknown }) => {
+    const channelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
+    const targetSocketId = typeof payload?.targetSocketId === 'string' ? payload.targetSocketId : '';
+    const room = voiceRooms.get(channelId);
+    if (!room || !room.has(socket.id) || !room.has(targetSocketId)) return;
+    io.to(targetSocketId).emit('voice:signal', {
+      channelId,
+      fromSocketId: socket.id,
+      signal: payload?.signal,
+    });
+  });
+
+  socket.on('disconnect', () => {
+    removeSocketFromVoice(socket);
+    const userSockets = onlineUsers.get(userId);
+    if (userSockets) {
+      userSockets.delete(socket.id);
+      if (userSockets.size === 0) {
+        onlineUsers.delete(userId);
+      }
+    }
+    broadcastPresence();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// REST API Routes
+// ---------------------------------------------------------------------------
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    uptime: Math.floor(process.uptime()),
+    livekitConfigured: LIVEKIT_CONFIGURED,
+    livekitUrl: LIVEKIT_CONFIGURED ? LIVEKIT_URL : null,
+  });
+});
+
+app.get('/api/download-project', (req, res) => {
+  const format = req.query.format === 'targz' ? 'targz' : 'zip';
+  const fileName = format === 'targz' ? 'mini-discord.tar.gz' : 'mini-discord.zip';
+  const contentType = format === 'targz' ? 'application/gzip' : 'application/zip';
+  const candidates = [
+    path.resolve(process.cwd(), 'public', fileName),
+    path.resolve(process.cwd(), 'dist', fileName),
+  ];
+  const filePath = candidates.find((p) => fs.existsSync(p));
+  if (!filePath) {
+    res.status(404).json({ error: 'İndirilebilir proje arşivi bulunamadı.' });
+    return;
+  }
+  const buf = fs.readFileSync(filePath);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+  res.setHeader('Content-Length', String(buf.length));
+  res.setHeader('Content-Encoding', 'identity');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(buf);
+});
+
+// Auth routes
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+    const rawDisplayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!/^[a-z0-9._-]{3,24}$/.test(rawUsername)) {
+      res.status(400).json({ error: 'Kullanıcı adı 3-24 karakter olmalı ve sadece harf, rakam, nokta, tire veya alt çizgi içermelidir.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Şifre en az 6 karakter olmalıdır.' });
+      return;
+    }
+    if (db.users.some((u) => u.username === rawUsername)) {
+      res.status(409).json({ error: 'Bu kullanıcı adı zaten alınmış.' });
+      return;
+    }
+
+    const displayName = (rawDisplayName || rawUsername).slice(0, 32);
+    const passwordHash = await hashPassword(password);
+    const newUser: DbUser = {
+      id: `usr-${crypto.randomUUID()}`,
+      username: rawUsername,
+      displayName,
+      passwordHash,
+      color: pickColor(rawUsername),
+      bio: '',
+      statusText: '',
+      createdAt: new Date().toISOString(),
+    };
+
+    db.users.push(newUser);
+
+    // Auto-join default server "Genel Merkez"
+    const defaultServer = db.servers.find((s) => s.id === 'srv-genel-merkez') ?? db.servers[0];
+    if (defaultServer && !defaultServer.memberIds.includes(newUser.id)) {
+      defaultServer.memberIds.push(newUser.id);
+    }
+    persistDb();
+
+    if (defaultServer) {
+      io.to(`server:${defaultServer.id}`).emit('server:member_joined', {
+        serverId: defaultServer.id,
+        member: sanitizeUser(newUser),
+      });
+    }
+
+    const token = signJwt({ sub: newUser.id, username: newUser.username }, JWT_SECRET);
+    res.status(201).json({ token, user: sanitizeUser(newUser) });
+  } catch (err) {
+    console.error('Register error:', err);
+    res.status(500).json({ error: 'Kayıt sırasında bir hata oluştu.' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    const user = db.users.find((u) => u.username === rawUsername);
+    if (!user || !(await verifyPassword(password, user.passwordHash))) {
+      res.status(401).json({ error: 'Kullanıcı adı veya şifre hatalı.' });
+      return;
+    }
+
+    const token = signJwt({ sub: user.id, username: user.username }, JWT_SECRET);
+    res.json({ token, user: sanitizeUser(user) });
+  } catch (err) {
+    console.error('Login error:', err);
+    res.status(500).json({ error: 'Giriş sırasında bir hata oluştu.' });
+  }
+});
+
+app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+  res.json({ user: sanitizeUser(req.user!) });
+});
+
+app.patch('/api/auth/profile', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 32) : undefined;
+  const bio = typeof req.body?.bio === 'string' ? req.body.bio.trim().slice(0, 160) : undefined;
+  const statusText = typeof req.body?.statusText === 'string' ? req.body.statusText.trim().slice(0, 60) : undefined;
+  const color = typeof req.body?.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(req.body.color)
+    ? req.body.color
+    : undefined;
+
+  if (displayName && displayName.length >= 2) user.displayName = displayName;
+  if (bio !== undefined) user.bio = bio;
+  if (statusText !== undefined) user.statusText = statusText;
+  if (color) user.color = color;
+
+  persistDb();
+  const safe = sanitizeUser(user);
+  io.emit('user:updated', { user: safe });
+  res.json({ user: safe });
+});
+
+// Servers & Channels
+function buildServerSummary(server: DbServer) {
+  const channels = db.channels.filter((c) => c.serverId === server.id && c.type !== 'dm');
+  const members = db.users
+    .filter((u) => server.memberIds.includes(u.id))
+    .map(sanitizeUser);
+  return {
+    ...server,
+    channels,
+    members,
+  };
+}
+
+app.get('/api/servers', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const servers = db.servers
+    .filter((s) => s.memberIds.includes(userId))
+    .map(buildServerSummary);
+  res.json({
+    servers,
+    onlineUserIds: getOnlineUserIds(),
+    voiceRooms: getVoiceRoomsSnapshot(),
+  });
+});
+
+app.post('/api/servers', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 40) : '';
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Sunucu adı en az 2 karakter olmalıdır.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const serverId = `srv-${crypto.randomUUID()}`;
+  const server: DbServer = {
+    id: serverId,
+    name,
+    iconText: makeServerIconText(name),
+    color: pickColor(serverId),
+    ownerId: user.id,
+    inviteCode: makeInviteCode(),
+    memberIds: [user.id],
+    createdAt: now,
+  };
+
+  const textChannel: DbChannel = {
+    id: `chn-${crypto.randomUUID()}`,
+    serverId,
+    name: 'genel',
+    topic: `${name} sunucusunun ana metin kanalı.`,
+    type: 'text',
+    createdAt: now,
+  };
+  const voiceChannel: DbChannel = {
+    id: `chn-${crypto.randomUUID()}`,
+    serverId,
+    name: 'Sesli Oda',
+    topic: 'Anlık sesli sohbet.',
+    type: 'voice',
+    createdAt: now,
+  };
+
+  db.servers.push(server);
+  db.channels.push(textChannel, voiceChannel);
+  db.messages.push({
+    id: `msg-${crypto.randomUUID()}`,
+    channelId: textChannel.id,
+    authorId: 'system',
+    authorName: 'Mini Discord',
+    authorColor: server.color,
+    content: `${name} sunucusu oluşturuldu. Davet kodu: ${server.inviteCode}`,
+    attachment: null,
+    replyToId: null,
+    replyPreview: null,
+    reactions: [],
+    editedAt: null,
+    isSystem: true,
+    createdAt: now,
+  });
+
+  persistDb();
+
+  // Make creator's active sockets join the server room
+  const userSockets = onlineUsers.get(user.id);
+  if (userSockets) {
+    for (const sid of userSockets) {
+      io.sockets.sockets.get(sid)?.join(`server:${serverId}`);
+    }
+  }
+
+  res.status(201).json({ server: buildServerSummary(server) });
+});
+
+app.post('/api/servers/join', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const code = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim().toUpperCase() : '';
+  if (!code) {
+    res.status(400).json({ error: 'Lütfen geçerli bir davet kodu girin.' });
+    return;
+  }
+
+  const server = db.servers.find((s) => s.inviteCode.toUpperCase() === code);
+  if (!server) {
+    res.status(404).json({ error: 'Bu davet koduna ait bir sunucu bulunamadı.' });
+    return;
+  }
+
+  const alreadyMember = server.memberIds.includes(user.id);
+  if (!alreadyMember) {
+    server.memberIds.push(user.id);
+    persistDb();
+    io.to(`server:${server.id}`).emit('server:member_joined', {
+      serverId: server.id,
+      member: sanitizeUser(user),
+    });
+  }
+
+  const userSockets = onlineUsers.get(user.id);
+  if (userSockets) {
+    for (const sid of userSockets) {
+      io.sockets.sockets.get(sid)?.join(`server:${server.id}`);
+    }
+  }
+
+  res.json({ server: buildServerSummary(server), alreadyMember });
+});
+
+app.post('/api/servers/:serverId/invite', requireAuth, (req: AuthedRequest, res) => {
+  const server = db.servers.find((s) => s.id === req.params.serverId);
+  if (!server) {
+    res.status(404).json({ error: 'Sunucu bulunamadı.' });
+    return;
+  }
+  if (server.ownerId !== req.user!.id) {
+    res.status(403).json({ error: 'Davet kodunu yalnızca sunucu sahibi yenileyebilir.' });
+    return;
+  }
+  server.inviteCode = makeInviteCode();
+  persistDb();
+  res.json({ inviteCode: server.inviteCode });
+});
+
+app.post('/api/servers/:serverId/channels', requireAuth, (req: AuthedRequest, res) => {
+  const server = db.servers.find((s) => s.id === req.params.serverId);
+  if (!server) {
+    res.status(404).json({ error: 'Sunucu bulunamadı.' });
+    return;
+  }
+  if (!server.memberIds.includes(req.user!.id)) {
+    res.status(403).json({ error: 'Bu sunucuya erişiminiz yok.' });
+    return;
+  }
+  if (server.ownerId !== 'system' && server.ownerId !== req.user!.id) {
+    res.status(403).json({ error: 'Kanal oluşturmak için sunucu sahibi olmalısınız.' });
+    return;
+  }
+
+  const type = req.body?.type === 'voice' ? 'voice' : 'text';
+  const name = normalizeChannelName(typeof req.body?.name === 'string' ? req.body.name : '', type);
+  const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim().slice(0, 120) : '';
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Kanal adı en az 2 geçerli karakter olmalıdır.' });
+    return;
+  }
+
+  const channel: DbChannel = {
+    id: `chn-${crypto.randomUUID()}`,
+    serverId: server.id,
+    name,
+    topic,
+    type,
+    createdAt: new Date().toISOString(),
+  };
+
+  db.channels.push(channel);
+  persistDb();
+
+  io.to(`server:${server.id}`).emit('channel:created', { channel });
+  res.status(201).json({ channel });
+});
+
+app.delete('/api/channels/:channelId', requireAuth, (req: AuthedRequest, res) => {
+  const idx = db.channels.findIndex((c) => c.id === req.params.channelId);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Kanal bulunamadı.' });
+    return;
+  }
+  const channel = db.channels[idx];
+  const server = channel.serverId ? db.servers.find((s) => s.id === channel.serverId) : null;
+  if (!server || server.ownerId !== req.user!.id) {
+    res.status(403).json({ error: 'Kanalı yalnızca sunucu sahibi silebilir.' });
+    return;
+  }
+  const serverChannels = db.channels.filter((c) => c.serverId === server.id && c.type === channel.type);
+  if (channel.type === 'text' && serverChannels.length <= 1) {
+    res.status(400).json({ error: 'Sunucudaki son metin kanalı silinemez.' });
+    return;
+  }
+
+  db.channels.splice(idx, 1);
+  db.messages = db.messages.filter((m) => m.channelId !== channel.id);
+  persistDb();
+
+  io.to(`server:${server.id}`).emit('channel:deleted', { serverId: server.id, channelId: channel.id });
+  res.json({ ok: true });
+});
+
+// Direct Messages
+app.get('/api/dm/conversations', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const dmChannels = db.channels.filter((c) => c.type === 'dm' && c.memberIds?.includes(userId));
+  const conversations = dmChannels
+    .map((c) => {
+      const peerId = c.memberIds?.find((id) => id !== userId);
+      const peer = db.users.find((u) => u.id === peerId);
+      if (!peer) return null;
+      const msgs = db.messages.filter((m) => m.channelId === c.id);
+      const lastMessage = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+      return {
+        channelId: c.id,
+        peer: sanitizeUser(peer),
+        lastMessage,
+        updatedAt: lastMessage?.createdAt ?? c.createdAt,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+
+  res.json({ conversations });
+});
+
+app.post('/api/dm/open', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const peerId = typeof req.body?.peerId === 'string' ? req.body.peerId : '';
+  if (!peerId || peerId === userId) {
+    res.status(400).json({ error: 'Geçersiz kullanıcı seçildi.' });
+    return;
+  }
+  const peer = db.users.find((u) => u.id === peerId);
+  if (!peer) {
+    res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+    return;
+  }
+  const sharesServer = db.servers.some(
+    (s) => s.memberIds.includes(userId) && s.memberIds.includes(peerId)
+  );
+  if (!sharesServer) {
+    res.status(403).json({ error: 'Özel mesaj başlatmak için aynı sunucuda olmalısınız.' });
+    return;
+  }
+
+  let dm = db.channels.find(
+    (c) =>
+      c.type === 'dm' &&
+      c.memberIds?.length === 2 &&
+      c.memberIds.includes(userId) &&
+      c.memberIds.includes(peerId)
+  );
+
+  if (!dm) {
+    dm = {
+      id: `dm-${crypto.randomUUID()}`,
+      serverId: null,
+      name: peer.displayName,
+      topic: `${peer.displayName} ile özel sohbet`,
+      type: 'dm',
+      memberIds: [userId, peerId],
+      createdAt: new Date().toISOString(),
+    };
+    db.channels.push(dm);
+    persistDb();
+  }
+
+  const msgs = db.messages.filter((m) => m.channelId === dm!.id);
+  const lastMessage = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+  res.json({
+    conversation: {
+      channelId: dm.id,
+      peer: sanitizeUser(peer),
+      lastMessage,
+      updatedAt: lastMessage?.createdAt ?? dm.createdAt,
+    },
+  });
+});
+
+// Messages
+app.get('/api/channels/:channelId/messages', requireAuth, (req: AuthedRequest, res) => {
+  const channel = db.channels.find((c) => c.id === req.params.channelId);
+  if (!channel) {
+    res.status(404).json({ error: 'Kanal bulunamadı.' });
+    return;
+  }
+  if (!canAccessChannel(req.user!.id, channel)) {
+    res.status(403).json({ error: 'Bu kanala erişiminiz yok.' });
+    return;
+  }
+
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+
+  let list = db.messages.filter((m) => m.channelId === channel.id);
+  if (query) {
+    list = list.filter(
+      (m) => m.content.toLowerCase().includes(query) || m.authorName.toLowerCase().includes(query)
+    );
+  }
+
+  res.json({ messages: list.slice(-limit) });
+});
+
+app.post('/api/channels/:channelId/messages', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const channel = db.channels.find((c) => c.id === req.params.channelId);
+  if (!channel || channel.type === 'voice') {
+    res.status(404).json({ error: 'Metin kanalı bulunamadı.' });
+    return;
+  }
+  if (!canAccessChannel(user.id, channel)) {
+    res.status(403).json({ error: 'Bu kanala mesaj gönderemezsiniz.' });
+    return;
+  }
+
+  const content = typeof req.body?.content === 'string' ? req.body.content.trim().slice(0, 2000) : '';
+  const rawAtt = req.body?.attachment as Partial<DbAttachment> | null | undefined;
+  let attachment: DbAttachment | null = null;
+
+  if (rawAtt && typeof rawAtt.url === 'string' && rawAtt.url.startsWith('/api/uploads/')) {
+    const filename = path.basename(rawAtt.url);
+    const resolved = path.resolve(UPLOADS_DIR, filename);
+    if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
+      attachment = {
+        id: typeof rawAtt.id === 'string' ? rawAtt.id : crypto.randomUUID(),
+        name: typeof rawAtt.name === 'string' ? rawAtt.name.slice(0, 120) : filename,
+        url: `/api/uploads/${filename}`,
+        mimeType: typeof rawAtt.mimeType === 'string' ? rawAtt.mimeType : 'application/octet-stream',
+        size: typeof rawAtt.size === 'number' ? rawAtt.size : 0,
+        isImage: Boolean(rawAtt.isImage),
+      };
+    }
+  }
+
+  if (!content && !attachment) {
+    res.status(400).json({ error: 'Mesaj veya dosya eki boş olamaz.' });
+    return;
+  }
+
+  let replyToId: string | null = null;
+  let replyPreview: { authorName: string; content: string } | null = null;
+  if (typeof req.body?.replyToId === 'string') {
+    const target = db.messages.find((m) => m.id === req.body.replyToId && m.channelId === channel.id);
+    if (target) {
+      replyToId = target.id;
+      replyPreview = {
+        authorName: target.authorName,
+        content: (target.content || target.attachment?.name || 'Dosya eki').slice(0, 100),
+      };
+    }
+  }
+
+  const message: DbMessage = {
+    id: `msg-${crypto.randomUUID()}`,
+    channelId: channel.id,
+    authorId: user.id,
+    authorName: user.displayName,
+    authorColor: user.color,
+    content,
+    attachment,
+    replyToId,
+    replyPreview,
+    reactions: [],
+    editedAt: null,
+    createdAt: new Date().toISOString(),
+  };
+
+  db.messages.push(message);
+  persistDb();
+
+  if (channel.type === 'dm' && channel.memberIds) {
+    for (const memberId of channel.memberIds) {
+      io.to(`user:${memberId}`).emit('message:new', { message, isDm: true });
+    }
+  } else if (channel.serverId) {
+    io.to(`server:${channel.serverId}`).emit('message:new', { message, isDm: false });
+  }
+
+  res.status(201).json({ message });
+});
+
+app.patch('/api/messages/:messageId', requireAuth, (req: AuthedRequest, res) => {
+  const message = db.messages.find((m) => m.id === req.params.messageId);
+  if (!message) {
+    res.status(404).json({ error: 'Mesaj bulunamadı.' });
+    return;
+  }
+  if (message.authorId !== req.user!.id) {
+    res.status(403).json({ error: 'Yalnızca kendi mesajlarınızı düzenleyebilirsiniz.' });
+    return;
+  }
+  const content = typeof req.body?.content === 'string' ? req.body.content.trim().slice(0, 2000) : '';
+  if (!content) {
+    res.status(400).json({ error: 'Mesaj içeriği boş olamaz.' });
+    return;
+  }
+  message.content = content;
+  message.editedAt = new Date().toISOString();
+  persistDb();
+
+  const channel = db.channels.find((c) => c.id === message.channelId);
+  if (channel?.type === 'dm' && channel.memberIds) {
+    for (const mid of channel.memberIds) io.to(`user:${mid}`).emit('message:updated', { message });
+  } else if (channel?.serverId) {
+    io.to(`server:${channel.serverId}`).emit('message:updated', { message });
+  }
+
+  res.json({ message });
+});
+
+app.delete('/api/messages/:messageId', requireAuth, (req: AuthedRequest, res) => {
+  const idx = db.messages.findIndex((m) => m.id === req.params.messageId);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Mesaj bulunamadı.' });
+    return;
+  }
+  const message = db.messages[idx];
+  const channel = db.channels.find((c) => c.id === message.channelId);
+  const server = channel?.serverId ? db.servers.find((s) => s.id === channel.serverId) : null;
+  const isOwner = Boolean(server && server.ownerId === req.user!.id);
+
+  if (message.authorId !== req.user!.id && !isOwner) {
+    res.status(403).json({ error: 'Bu mesajı silme yetkiniz yok.' });
+    return;
+  }
+
+  db.messages.splice(idx, 1);
+  persistDb();
+
+  if (channel?.type === 'dm' && channel.memberIds) {
+    for (const mid of channel.memberIds) {
+      io.to(`user:${mid}`).emit('message:deleted', { channelId: message.channelId, messageId: message.id });
+    }
+  } else if (channel?.serverId) {
+    io.to(`server:${channel.serverId}`).emit('message:deleted', { channelId: message.channelId, messageId: message.id });
+  }
+
+  res.json({ ok: true });
+});
+
+app.post('/api/messages/:messageId/reactions', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim().slice(0, 12) : '';
+  if (!emoji) {
+    res.status(400).json({ error: 'Geçersiz emoji.' });
+    return;
+  }
+  const message = db.messages.find((m) => m.id === req.params.messageId);
+  if (!message) {
+    res.status(404).json({ error: 'Mesaj bulunamadı.' });
+    return;
+  }
+  const channel = db.channels.find((c) => c.id === message.channelId);
+  if (!channel || !canAccessChannel(userId, channel)) {
+    res.status(403).json({ error: 'Bu mesaja tepki ekleyemezsiniz.' });
+    return;
+  }
+
+  let reaction = message.reactions.find((r) => r.emoji === emoji);
+  if (!reaction) {
+    reaction = { emoji, userIds: [userId] };
+    message.reactions.push(reaction);
+  } else if (reaction.userIds.includes(userId)) {
+    reaction.userIds = reaction.userIds.filter((id) => id !== userId);
+    if (reaction.userIds.length === 0) {
+      message.reactions = message.reactions.filter((r) => r.emoji !== emoji);
+    }
+  } else {
+    reaction.userIds.push(userId);
+  }
+
+  persistDb();
+
+  if (channel.type === 'dm' && channel.memberIds) {
+    for (const mid of channel.memberIds) {
+      io.to(`user:${mid}`).emit('message:reaction', {
+        channelId: message.channelId,
+        messageId: message.id,
+        reactions: message.reactions,
+      });
+    }
+  } else if (channel.serverId) {
+    io.to(`server:${channel.serverId}`).emit('message:reaction', {
+      channelId: message.channelId,
+      messageId: message.id,
+      reactions: message.reactions,
+    });
+  }
+
+  res.json({ reactions: message.reactions });
+});
+
+// Uploads
+app.post('/api/uploads', requireAuth, (req: AuthedRequest, res) => {
+  upload.single('file')(req, res, (err) => {
+    if (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Dosya yüklenemedi.' });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: 'Dosya seçilmedi.' });
+      return;
+    }
+    const ext = path.extname(req.file.filename).toLowerCase();
+    const attachment: DbAttachment = {
+      id: crypto.randomUUID(),
+      name: req.file.originalname.slice(0, 120),
+      url: `/api/uploads/${req.file.filename}`,
+      mimeType: req.file.mimetype,
+      size: req.file.size,
+      isImage: IMAGE_EXTS.has(ext),
+    };
+    res.status(201).json({ attachment });
+  });
+});
+
+app.get('/api/uploads/:filename', (req, res) => {
+  const safeName = path.basename(req.params.filename);
+  const resolved = path.resolve(UPLOADS_DIR, safeName);
+  if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
+    res.status(404).json({ error: 'Dosya bulunamadı.' });
+    return;
+  }
+  const ext = path.extname(safeName).toLowerCase();
+  if (!IMAGE_EXTS.has(ext)) {
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(resolved);
+});
+
+// LiveKit token endpoint (falls back to built-in WebRTC signaling when LiveKit env vars are unset)
+app.post('/api/livekit/token', requireAuth, (req: AuthedRequest, res) => {
+  const channelId = typeof req.body?.channelId === 'string' ? req.body.channelId : '';
+  const channel = db.channels.find((c) => c.id === channelId && c.type === 'voice');
+  if (!channel) {
+    res.status(404).json({ error: 'Sesli kanal bulunamadı.' });
+    return;
+  }
+  if (!canAccessChannel(req.user!.id, channel)) {
+    res.status(403).json({ error: 'Bu sesli kanala katılma yetkiniz yok.' });
+    return;
+  }
+  if (!LIVEKIT_CONFIGURED) {
+    res.json({ configured: false, mode: 'webrtc' });
+    return;
+  }
+  const token = signJwt(
+    {
+      iss: LIVEKIT_API_KEY,
+      sub: req.user!.id,
+      name: req.user!.displayName,
+      video: {
+        roomJoin: true,
+        room: channel.id,
+        canPublish: true,
+        canSubscribe: true,
+        canPublishData: true,
+      },
+    },
+    LIVEKIT_API_SECRET,
+    60 * 60 * 2
+  );
+  res.json({
+    configured: true,
+    mode: 'livekit',
+    url: LIVEKIT_URL,
+    token,
+  });
+});
+
+// Reject unknown API routes with JSON 404
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'İstenen API uç noktası bulunamadı.' });
+});
+
+// Guard same-origin on mutating non-API fallback is unnecessary; mount Vite or static dist
+async function start(): Promise<void> {
+  if (!IS_PROD) {
+    const { createServer } = await import('vite');
+    const vite = await createServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    if (fs.existsSync(DIST_DIR)) {
+      app.use(express.static(DIST_DIR));
+      app.get('*', (req, res) => {
+        if (req.path.startsWith('/api/') || req.path.startsWith('/socket.io/')) {
+          res.status(404).end();
+          return;
+        }
+        res.sendFile(path.join(DIST_DIR, 'index.html'));
+      });
+    } else {
+      app.get('*', (_req, res) => {
+        res.status(503).send('İstemci derlemesi bulunamadı. Lütfen önce "npm run build" çalıştırın.');
+      });
+    }
+  }
+
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`Mini Discord sunucusu çalışıyor: http://${HOST}:${PORT} (${IS_PROD ? 'production' : 'development'})`);
+  });
+}
+
+start().catch((err) => {
+  console.error('Sunucu başlatılamadı:', err);
+  process.exit(1);
+});

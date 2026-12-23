@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-server/
+client/dist/
+.env
+server/.env
+data/
+uploads/
+server/data/
+server/uploads/
+*.tar.gz

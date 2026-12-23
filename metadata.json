@@ -1,0 +1,6 @@
+{
+  "name": "Mini Discord",
+  "description": "Anlık mesajlaşma, sunucu ve kanal yönetimi, dosya paylaşımı ve sesli odalar sunan Mini Discord uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

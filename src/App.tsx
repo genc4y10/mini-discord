@@ -1,0 +1,1184 @@
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { io, type Socket } from 'socket.io-client';
+import {
+  Hash,
+  Volume2,
+  Plus,
+  MessageSquare,
+  Settings,
+  LogOut,
+  Trash2,
+  UserPlus,
+  AtSign,
+  X,
+} from 'lucide-react';
+import { AuthScreen } from './components/AuthScreen';
+import { Avatar } from './components/Avatar';
+import { MessageArea } from './components/MessageArea';
+import { VoiceBar, VoiceStage } from './components/VoiceRoom';
+import {
+  ServerActionModal,
+  CreateChannelModal,
+  InviteModal,
+  ProfileModal,
+} from './components/Modals';
+import { apiFetch } from './lib/api';
+import type {
+  Attachment,
+  Channel,
+  DmConversation,
+  HealthInfo,
+  Message,
+  Reaction,
+  ServerSummary,
+  UserProfile,
+  VoiceParticipant,
+} from './types';
+
+export default function App() {
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [health, setHealth] = useState<HealthInfo | null>(null);
+
+  const [servers, setServers] = useState<ServerSummary[]>([]);
+  const [dmConversations, setDmConversations] = useState<DmConversation[]>([]);
+  const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
+  const [voiceRooms, setVoiceRooms] = useState<Record<string, VoiceParticipant[]>>({});
+
+  // View selection
+  const [viewMode, setViewMode] = useState<'server' | 'dm'>('server');
+  const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
+  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  const [activeVoiceChannelId, setActiveVoiceChannelId] = useState<string | null>(null);
+  const [showVoiceStage, setShowVoiceStage] = useState(false);
+
+  // Messages for current channel
+  const [messagesByChannel, setMessagesByChannel] = useState<Record<string, Message[]>>({});
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [typingByChannel, setTypingByChannel] = useState<Record<string, Record<string, string>>>({});
+
+  // Voice media state
+  const [muted, setMuted] = useState(false);
+  const [deafened, setDeafened] = useState(false);
+  const [micError, setMicError] = useState('');
+
+  // UI chrome
+  const [showMembers, setShowMembers] = useState(true);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [modal, setModal] = useState<
+    | null
+    | { type: 'server' }
+    | { type: 'channel'; defaultType: 'text' | 'voice' }
+    | { type: 'invite' }
+    | { type: 'profile' }
+  >(null);
+
+  const socketRef = useRef<Socket | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const deafenedRef = useRef(false);
+  const activeVoiceChannelIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    deafenedRef.current = deafened;
+    for (const audio of remoteAudiosRef.current.values()) {
+      audio.muted = deafened;
+    }
+  }, [deafened]);
+
+  useEffect(() => {
+    activeVoiceChannelIdRef.current = activeVoiceChannelId;
+  }, [activeVoiceChannelId]);
+
+  useEffect(() => {
+    apiFetch<HealthInfo>('/api/health')
+      .then(setHealth)
+      .catch(() => undefined);
+  }, []);
+
+  // Load workspace after auth
+  const loadWorkspace = useCallback(async (authToken: string) => {
+    const [srvRes, dmRes] = await Promise.all([
+      apiFetch<{
+        servers: ServerSummary[];
+        onlineUserIds: string[];
+        voiceRooms: Record<string, VoiceParticipant[]>;
+      }>('/api/servers', { token: authToken }),
+      apiFetch<{ conversations: DmConversation[] }>('/api/dm/conversations', { token: authToken }),
+    ]);
+
+    setServers(srvRes.servers);
+    setOnlineUserIds(srvRes.onlineUserIds);
+    setVoiceRooms(srvRes.voiceRooms);
+    setDmConversations(dmRes.conversations);
+
+    if (srvRes.servers.length > 0) {
+      setSelectedServerId((prev) => {
+        if (prev && srvRes.servers.some((s) => s.id === prev)) return prev;
+        return srvRes.servers[0].id;
+      });
+      setSelectedChannelId((prev) => {
+        if (prev) return prev;
+        const firstText = srvRes.servers[0].channels.find((c) => c.type === 'text');
+        return firstText?.id ?? null;
+      });
+    }
+  }, []);
+
+  // Cleanup WebRTC peers
+  const cleanupVoicePeers = useCallback(() => {
+    for (const pc of peerConnectionsRef.current.values()) {
+      pc.close();
+    }
+    peerConnectionsRef.current.clear();
+    for (const audio of remoteAudiosRef.current.values()) {
+      audio.pause();
+      audio.srcObject = null;
+    }
+    remoteAudiosRef.current.clear();
+    if (localStreamRef.current) {
+      for (const track of localStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      localStreamRef.current = null;
+    }
+  }, []);
+
+  const createPeerConnection = useCallback(
+    (channelId: string, targetSocketId: string, initiator: boolean) => {
+      const existing = peerConnectionsRef.current.get(targetSocketId);
+      if (existing) return existing;
+
+      const pc = new RTCPeerConnection({
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      });
+
+      if (localStreamRef.current) {
+        for (const track of localStreamRef.current.getTracks()) {
+          pc.addTrack(track, localStreamRef.current);
+        }
+      }
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          socketRef.current?.emit('voice:signal', {
+            channelId,
+            targetSocketId,
+            signal: { type: 'candidate', candidate: event.candidate },
+          });
+        }
+      };
+
+      pc.ontrack = (event) => {
+        const [stream] = event.streams;
+        if (!stream) return;
+        let audio = remoteAudiosRef.current.get(targetSocketId);
+        if (!audio) {
+          audio = document.createElement('audio');
+          audio.autoplay = true;
+          remoteAudiosRef.current.set(targetSocketId, audio);
+        }
+        audio.srcObject = stream;
+        audio.muted = deafenedRef.current;
+        void audio.play().catch(() => undefined);
+      };
+
+      peerConnectionsRef.current.set(targetSocketId, pc);
+
+      if (initiator) {
+        void pc
+          .createOffer()
+          .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+          .then((offer) => {
+            socketRef.current?.emit('voice:signal', {
+              channelId,
+              targetSocketId,
+              signal: { type: 'offer', sdp: offer },
+            });
+          })
+          .catch(() => undefined);
+      }
+
+      return pc;
+    },
+    []
+  );
+
+  // Connect Socket.io when authenticated
+  useEffect(() => {
+    if (!token) return;
+    void loadWorkspace(token);
+
+    const socket = io({
+      auth: { token },
+      transports: ['websocket', 'polling'],
+    });
+    socketRef.current = socket;
+
+    socket.on('presence:update', (payload: { onlineUserIds: string[] }) => {
+      setOnlineUserIds(payload.onlineUserIds);
+    });
+
+    socket.on('voice:snapshot', (payload: { rooms: Record<string, VoiceParticipant[]> }) => {
+      setVoiceRooms(payload.rooms);
+    });
+
+    socket.on('voice:update', (payload: { channelId: string; participants: VoiceParticipant[] }) => {
+      setVoiceRooms((prev) => {
+        const next = { ...prev };
+        if (payload.participants.length === 0) {
+          delete next[payload.channelId];
+        } else {
+          next[payload.channelId] = payload.participants;
+        }
+        return next;
+      });
+    });
+
+    socket.on('voice:peers', (payload: { channelId: string; peers: VoiceParticipant[] }) => {
+      for (const peer of payload.peers) {
+        createPeerConnection(payload.channelId, peer.socketId, true);
+      }
+    });
+
+    socket.on(
+      'voice:signal',
+      async (payload: {
+        channelId: string;
+        fromSocketId: string;
+        signal: { type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit };
+      }) => {
+        const pc = createPeerConnection(payload.channelId, payload.fromSocketId, false);
+        try {
+          if (payload.signal.type === 'offer' && payload.signal.sdp) {
+            await pc.setRemoteDescription(new RTCSessionDescription(payload.signal.sdp));
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            socket.emit('voice:signal', {
+              channelId: payload.channelId,
+              targetSocketId: payload.fromSocketId,
+              signal: { type: 'answer', sdp: answer },
+            });
+          } else if (payload.signal.type === 'answer' && payload.signal.sdp) {
+            await pc.setRemoteDescription(new RTCSessionDescription(payload.signal.sdp));
+          } else if (payload.signal.type === 'candidate' && payload.signal.candidate) {
+            await pc.addIceCandidate(new RTCIceCandidate(payload.signal.candidate));
+          }
+        } catch {
+          // Ignore transient ICE negotiation races
+        }
+      }
+    );
+
+    socket.on('voice:peer-left', (payload: { socketId: string }) => {
+      const pc = peerConnectionsRef.current.get(payload.socketId);
+      if (pc) {
+        pc.close();
+        peerConnectionsRef.current.delete(payload.socketId);
+      }
+      const audio = remoteAudiosRef.current.get(payload.socketId);
+      if (audio) {
+        audio.pause();
+        audio.srcObject = null;
+        remoteAudiosRef.current.delete(payload.socketId);
+      }
+    });
+
+    socket.on('message:new', (payload: { message: Message; isDm?: boolean }) => {
+      const msg = payload.message;
+      setMessagesByChannel((prev) => {
+        const list = prev[msg.channelId] ?? [];
+        if (list.some((item) => item.id === msg.id)) return prev; // idempotent
+        return { ...prev, [msg.channelId]: [...list, msg] };
+      });
+      if (payload.isDm) {
+        void apiFetch<{ conversations: DmConversation[] }>('/api/dm/conversations', { token })
+          .then((res) => setDmConversations(res.conversations))
+          .catch(() => undefined);
+      }
+    });
+
+    socket.on('message:updated', (payload: { message: Message }) => {
+      const msg = payload.message;
+      setMessagesByChannel((prev) => {
+        const list = prev[msg.channelId];
+        if (!list) return prev;
+        return { ...prev, [msg.channelId]: list.map((m) => (m.id === msg.id ? msg : m)) };
+      });
+    });
+
+    socket.on('message:deleted', (payload: { channelId: string; messageId: string }) => {
+      setMessagesByChannel((prev) => {
+        const list = prev[payload.channelId];
+        if (!list) return prev;
+        return { ...prev, [payload.channelId]: list.filter((m) => m.id !== payload.messageId) };
+      });
+    });
+
+    socket.on(
+      'message:reaction',
+      (payload: { channelId: string; messageId: string; reactions: Reaction[] }) => {
+        setMessagesByChannel((prev) => {
+          const list = prev[payload.channelId];
+          if (!list) return prev;
+          return {
+            ...prev,
+            [payload.channelId]: list.map((m) =>
+              m.id === payload.messageId ? { ...m, reactions: payload.reactions } : m
+            ),
+          };
+        });
+      }
+    );
+
+    socket.on(
+      'typing:update',
+      (payload: { channelId: string; userId: string; displayName: string; isTyping: boolean }) => {
+        setTypingByChannel((prev) => {
+          const channelMap = { ...(prev[payload.channelId] ?? {}) };
+          if (payload.isTyping) {
+            channelMap[payload.userId] = payload.displayName;
+          } else {
+            delete channelMap[payload.userId];
+          }
+          return { ...prev, [payload.channelId]: channelMap };
+        });
+      }
+    );
+
+    socket.on('channel:created', (payload: { channel: Channel }) => {
+      const ch = payload.channel;
+      if (!ch.serverId) return;
+      setServers((prev) =>
+        prev.map((s) =>
+          s.id === ch.serverId && !s.channels.some((c) => c.id === ch.id)
+            ? { ...s, channels: [...s.channels, ch] }
+            : s
+        )
+      );
+    });
+
+    socket.on('channel:deleted', (payload: { serverId: string; channelId: string }) => {
+      setServers((prev) =>
+        prev.map((s) =>
+          s.id === payload.serverId
+            ? { ...s, channels: s.channels.filter((c) => c.id !== payload.channelId) }
+            : s
+        )
+      );
+      setSelectedChannelId((cur) => (cur === payload.channelId ? null : cur));
+    });
+
+    socket.on('server:member_joined', (payload: { serverId: string; member: UserProfile }) => {
+      setServers((prev) =>
+        prev.map((s) =>
+          s.id === payload.serverId && !s.members.some((m) => m.id === payload.member.id)
+            ? { ...s, members: [...s.members, payload.member], memberIds: [...s.memberIds, payload.member.id] }
+            : s
+        )
+      );
+    });
+
+    socket.on('user:updated', (payload: { user: UserProfile }) => {
+      const updated = payload.user;
+      setUser((cur) => (cur?.id === updated.id ? updated : cur));
+      setServers((prev) =>
+        prev.map((s) => ({
+          ...s,
+          members: s.members.map((m) => (m.id === updated.id ? updated : m)),
+        }))
+      );
+      setDmConversations((prev) =>
+        prev.map((dm) => (dm.peer.id === updated.id ? { ...dm, peer: updated } : dm))
+      );
+    });
+
+    return () => {
+      cleanupVoicePeers();
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [token, loadWorkspace, createPeerConnection, cleanupVoicePeers]);
+
+  // Fetch messages when active text/DM channel changes
+  useEffect(() => {
+    if (!token || !selectedChannelId) return;
+    socketRef.current?.emit('channel:join', selectedChannelId);
+    setLoadingMessages(true);
+    apiFetch<{ messages: Message[] }>(`/api/channels/${selectedChannelId}/messages`, { token })
+      .then((res) => {
+        setMessagesByChannel((prev) => ({ ...prev, [selectedChannelId]: res.messages }));
+      })
+      .catch(() => undefined)
+      .finally(() => setLoadingMessages(false));
+
+    return () => {
+      socketRef.current?.emit('channel:leave', selectedChannelId);
+    };
+  }, [token, selectedChannelId]);
+
+  const currentServer = servers.find((s) => s.id === selectedServerId) ?? null;
+  const activeDm =
+    viewMode === 'dm'
+      ? dmConversations.find((c) => c.channelId === selectedChannelId) ?? null
+      : null;
+
+  const activeTextChannel: Channel | null =
+    viewMode === 'dm' && activeDm
+      ? {
+          id: activeDm.channelId,
+          serverId: null,
+          name: activeDm.peer.displayName,
+          topic: `@${activeDm.peer.username}`,
+          type: 'dm',
+          createdAt: activeDm.updatedAt,
+        }
+      : currentServer?.channels.find((c) => c.id === selectedChannelId && c.type === 'text') ??
+        currentServer?.channels.find((c) => c.type === 'text') ??
+        null;
+
+  // Keep selectedChannelId synchronized when switching servers or deleting channels
+  useEffect(() => {
+    if (viewMode === 'server' && currentServer && !selectedChannelId) {
+      const firstText = currentServer.channels.find((c) => c.type === 'text');
+      if (firstText) setSelectedChannelId(firstText.id);
+    }
+  }, [viewMode, currentServer, selectedChannelId]);
+
+  // Find active voice channel info across servers
+  let activeVoiceChannel: Channel | null = null;
+  if (activeVoiceChannelId) {
+    for (const s of servers) {
+      const found = s.channels.find((c) => c.id === activeVoiceChannelId);
+      if (found) {
+        activeVoiceChannel = found;
+        break;
+      }
+    }
+  }
+
+  async function joinVoiceChannel(channel: Channel) {
+    if (!token) return;
+    setMicError('');
+    if (activeVoiceChannelId === channel.id) {
+      setShowVoiceStage(true);
+      setMobileNavOpen(false);
+      return;
+    }
+
+    cleanupVoicePeers();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      for (const track of stream.getAudioTracks()) {
+        track.enabled = !muted;
+      }
+      localStreamRef.current = stream;
+    } catch {
+      setMicError('Mikrofon erişimi alınamadı; dinleme modunda katıldınız.');
+    }
+
+    setActiveVoiceChannelId(channel.id);
+    setShowVoiceStage(true);
+    setMobileNavOpen(false);
+
+    socketRef.current?.emit('voice:join', {
+      channelId: channel.id,
+      muted,
+      deafened,
+    });
+  }
+
+  function leaveVoiceChannel() {
+    cleanupVoicePeers();
+    socketRef.current?.emit('voice:leave');
+    setActiveVoiceChannelId(null);
+    setShowVoiceStage(false);
+    setMicError('');
+  }
+
+  function toggleMute() {
+    const next = !muted;
+    setMuted(next);
+    if (localStreamRef.current) {
+      for (const track of localStreamRef.current.getAudioTracks()) {
+        track.enabled = !next;
+      }
+    }
+    if (activeVoiceChannelIdRef.current) {
+      socketRef.current?.emit('voice:state', {
+        channelId: activeVoiceChannelIdRef.current,
+        muted: next,
+        deafened,
+      });
+    }
+  }
+
+  function toggleDeafen() {
+    const next = !deafened;
+    setDeafened(next);
+    if (activeVoiceChannelIdRef.current) {
+      socketRef.current?.emit('voice:state', {
+        channelId: activeVoiceChannelIdRef.current,
+        muted: next ? true : muted,
+        deafened: next,
+      });
+    }
+    if (next && !muted) {
+      setMuted(true);
+      if (localStreamRef.current) {
+        for (const track of localStreamRef.current.getAudioTracks()) {
+          track.enabled = false;
+        }
+      }
+    }
+  }
+
+  async function handleCreateServer(name: string) {
+    if (!token) return;
+    const res = await apiFetch<{ server: ServerSummary }>('/api/servers', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ name }),
+    });
+    setServers((prev) => [...prev, res.server]);
+    setViewMode('server');
+    setSelectedServerId(res.server.id);
+    setShowVoiceStage(false);
+    const firstText = res.server.channels.find((c) => c.type === 'text');
+    setSelectedChannelId(firstText?.id ?? null);
+  }
+
+  async function handleJoinServer(inviteCode: string) {
+    if (!token) return;
+    const res = await apiFetch<{ server: ServerSummary; alreadyMember: boolean }>('/api/servers/join', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ inviteCode }),
+    });
+    setServers((prev) =>
+      prev.some((s) => s.id === res.server.id)
+        ? prev.map((s) => (s.id === res.server.id ? res.server : s))
+        : [...prev, res.server]
+    );
+    setViewMode('server');
+    setSelectedServerId(res.server.id);
+    setShowVoiceStage(false);
+    const firstText = res.server.channels.find((c) => c.type === 'text');
+    setSelectedChannelId(firstText?.id ?? null);
+  }
+
+  async function handleCreateChannel(data: { name: string; type: 'text' | 'voice'; topic: string }) {
+    if (!token || !currentServer) return;
+    const res = await apiFetch<{ channel: Channel }>(`/api/servers/${currentServer.id}/channels`, {
+      method: 'POST',
+      token,
+      body: JSON.stringify(data),
+    });
+    setServers((prev) =>
+      prev.map((s) =>
+        s.id === currentServer.id && !s.channels.some((c) => c.id === res.channel.id)
+          ? { ...s, channels: [...s.channels, res.channel] }
+          : s
+      )
+    );
+    if (res.channel.type === 'text') {
+      setSelectedChannelId(res.channel.id);
+      setShowVoiceStage(false);
+    }
+  }
+
+  async function handleDeleteChannel(channelId: string) {
+    if (!token) return;
+    await apiFetch(`/api/channels/${channelId}`, { method: 'DELETE', token });
+  }
+
+  async function handleRegenerateInvite() {
+    if (!token || !currentServer) return;
+    const res = await apiFetch<{ inviteCode: string }>(`/api/servers/${currentServer.id}/invite`, {
+      method: 'POST',
+      token,
+    });
+    setServers((prev) =>
+      prev.map((s) => (s.id === currentServer.id ? { ...s, inviteCode: res.inviteCode } : s))
+    );
+  }
+
+  async function handleOpenDm(peer: UserProfile) {
+    if (!token || !user || peer.id === user.id) return;
+    const res = await apiFetch<{ conversation: DmConversation }>('/api/dm/open', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ peerId: peer.id }),
+    });
+    setDmConversations((prev) => {
+      if (prev.some((c) => c.channelId === res.conversation.channelId)) return prev;
+      return [res.conversation, ...prev];
+    });
+    setViewMode('dm');
+    setSelectedChannelId(res.conversation.channelId);
+    setShowVoiceStage(false);
+    setMobileNavOpen(false);
+  }
+
+  async function handleSaveProfile(patch: { displayName: string; statusText: string; bio: string; color: string }) {
+    if (!token) return;
+    const res = await apiFetch<{ user: UserProfile }>('/api/auth/profile', {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(patch),
+    });
+    setUser(res.user);
+  }
+
+  function handleLogout() {
+    leaveVoiceChannel();
+    socketRef.current?.disconnect();
+    setToken(null);
+    setUser(null);
+    setServers([]);
+    setDmConversations([]);
+    setMessagesByChannel({});
+    setSelectedServerId(null);
+    setSelectedChannelId(null);
+  }
+
+  if (!token || !user) {
+    return (
+      <AuthScreen
+        onAuthenticated={(newToken, loggedInUser) => {
+          setToken(newToken);
+          setUser(loggedInUser);
+        }}
+      />
+    );
+  }
+
+  const isServerOwner = Boolean(
+    currentServer && (currentServer.ownerId === user.id || currentServer.ownerId === 'system')
+  );
+  const canDeleteChannels = Boolean(currentServer && currentServer.ownerId === user.id);
+
+  const textChannels = currentServer?.channels.filter((c) => c.type === 'text') ?? [];
+  const voiceChannels = currentServer?.channels.filter((c) => c.type === 'voice') ?? [];
+
+  const onlineMembers = currentServer?.members.filter((m) => onlineUserIds.includes(m.id)) ?? [];
+  const offlineMembers = currentServer?.members.filter((m) => !onlineUserIds.includes(m.id)) ?? [];
+
+  const activeMessages = activeTextChannel ? messagesByChannel[activeTextChannel.id] ?? [] : [];
+  const activeTypingNames = activeTextChannel
+    ? Object.entries(typingByChannel[activeTextChannel.id] ?? {})
+        .filter(([uid]) => uid !== user.id)
+        .map(([, name]) => name)
+    : [];
+
+  const sidebarContent = (
+    <div className="flex h-full">
+      {/* Server Rail */}
+      <nav
+        aria-label="Sunucular"
+        className="w-[68px] shrink-0 h-full bg-[#111318] border-r border-[#232834] flex flex-col items-center py-3 gap-2 overflow-y-auto chat-scroll"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setViewMode('dm');
+            setShowVoiceStage(false);
+            if (dmConversations.length > 0) {
+              setSelectedChannelId(dmConversations[0].channelId);
+            } else {
+              setSelectedChannelId(null);
+            }
+          }}
+          title="Özel Mesajlar"
+          className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all shrink-0 ${
+            viewMode === 'dm'
+              ? 'bg-[#4F6BF6] text-white rounded-xl'
+              : 'bg-[#1D212B] text-[#B7C0D1] hover:bg-[#2A303E] hover:text-white'
+          }`}
+        >
+          <MessageSquare className="w-5 h-5" />
+        </button>
+
+        <div className="w-7 h-px bg-[#2B313E] my-1 shrink-0" />
+
+        {servers.map((srv) => {
+          const active = viewMode === 'server' && selectedServerId === srv.id;
+          return (
+            <button
+              key={srv.id}
+              type="button"
+              onClick={() => {
+                setViewMode('server');
+                setSelectedServerId(srv.id);
+                setShowVoiceStage(false);
+                const firstText = srv.channels.find((c) => c.type === 'text');
+                setSelectedChannelId(firstText?.id ?? null);
+              }}
+              title={srv.name}
+              className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xs font-bold text-white transition-all shrink-0 ${
+                active ? 'ring-2 ring-white ring-offset-2 ring-offset-[#111318] rounded-xl' : 'opacity-85 hover:opacity-100'
+              }`}
+              style={{ backgroundColor: srv.color }}
+            >
+              {srv.iconText}
+            </button>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={() => setModal({ type: 'server' })}
+          title="Sunucu oluştur veya katıl"
+          aria-label="Sunucu oluştur veya katıl"
+          className="w-11 h-11 rounded-2xl bg-[#1D212B] hover:bg-[#2A303E] text-[#9AA4B8] hover:text-emerald-400 flex items-center justify-center transition-colors shrink-0 mt-1"
+        >
+          <Plus className="w-5 h-5" />
+        </button>
+      </nav>
+
+      {/* Channels / DMs Column */}
+      <aside className="w-[244px] shrink-0 h-full bg-[#171A21] border-r border-[#2B313E] flex flex-col">
+        {/* Sidebar Header */}
+        <div className="h-14 shrink-0 px-4 border-b border-[#2B313E] flex items-center justify-between gap-2">
+          <span className="text-[15px] font-semibold text-white truncate">
+            {viewMode === 'dm' ? 'Özel Mesajlar' : currentServer?.name ?? 'Sunucu Seç'}
+          </span>
+          <div className="flex items-center gap-1">
+            {viewMode === 'server' && currentServer && (
+              <button
+                type="button"
+                onClick={() => setModal({ type: 'invite' })}
+                title="Davet kodu"
+                className="p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+              >
+                <UserPlus className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label="Menüyü kapat"
+              className="lg:hidden p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Channel or DM List */}
+        <div className="flex-1 overflow-y-auto chat-scroll p-2.5 space-y-5">
+          {viewMode === 'dm' ? (
+            <div className="space-y-1">
+              <div className="px-2 pb-1 text-xs font-medium text-[#7F8B9F]">Sohbetler</div>
+              {dmConversations.length === 0 ? (
+                <div className="px-2 py-4 text-xs text-[#7F8B9F] leading-relaxed">
+                  Bir sunucudaki üye listesinde bir kişiye tıklayarak özel sohbet başlatabilirsin.
+                </div>
+              ) : (
+                dmConversations.map((conv) => {
+                  const active = selectedChannelId === conv.channelId && !showVoiceStage;
+                  const online = onlineUserIds.includes(conv.peer.id);
+                  return (
+                    <button
+                      key={conv.channelId}
+                      type="button"
+                      onClick={() => {
+                        setSelectedChannelId(conv.channelId);
+                        setShowVoiceStage(false);
+                        setMobileNavOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-left transition-colors ${
+                        active ? 'bg-[#252A35] text-white' : 'text-[#A7B1C4] hover:bg-[#1F242E] hover:text-white'
+                      }`}
+                    >
+                      <Avatar
+                        name={conv.peer.displayName}
+                        color={conv.peer.color}
+                        size="sm"
+                        online={online}
+                        showPresence
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-medium truncate">{conv.peer.displayName}</div>
+                        <div className="text-[11px] text-[#7F8B9F] truncate">
+                          {conv.lastMessage?.content || 'Henüz mesaj yok'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Text Channels */}
+              <div>
+                <div className="flex items-center justify-between px-2 mb-1">
+                  <span className="text-xs font-medium text-[#7F8B9F]">Metin Kanalları</span>
+                  {isServerOwner && (
+                    <button
+                      type="button"
+                      onClick={() => setModal({ type: 'channel', defaultType: 'text' })}
+                      title="Metin kanalı ekle"
+                      className="p-0.5 text-[#7F8B9F] hover:text-white rounded"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-0.5">
+                  {textChannels.map((ch) => {
+                    const active = !showVoiceStage && activeTextChannel?.id === ch.id;
+                    return (
+                      <div
+                        key={ch.id}
+                        className={`group flex items-center rounded-lg transition-colors ${
+                          active ? 'bg-[#252A35] text-white' : 'text-[#9AA4B8] hover:bg-[#1F242E] hover:text-white'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedChannelId(ch.id);
+                            setShowVoiceStage(false);
+                            setMobileNavOpen(false);
+                          }}
+                          className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-sm text-left"
+                        >
+                          <Hash className="w-4 h-4 shrink-0 text-[#727E94]" />
+                          <span className="truncate">{ch.name}</span>
+                        </button>
+                        {canDeleteChannels && textChannels.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteChannel(ch.id)}
+                            title="Kanalı sil"
+                            className="opacity-0 group-hover:opacity-100 p-1.5 mr-1 text-[#7F8B9F] hover:text-red-400 transition-opacity"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Voice Channels */}
+              <div>
+                <div className="flex items-center justify-between px-2 mb-1">
+                  <span className="text-xs font-medium text-[#7F8B9F]">Ses Kanalları</span>
+                  {isServerOwner && (
+                    <button
+                      type="button"
+                      onClick={() => setModal({ type: 'channel', defaultType: 'voice' })}
+                      title="Ses kanalı ekle"
+                      className="p-0.5 text-[#7F8B9F] hover:text-white rounded"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-0.5">
+                  {voiceChannels.map((ch) => {
+                    const participants = voiceRooms[ch.id] ?? [];
+                    const joined = activeVoiceChannelId === ch.id;
+                    return (
+                      <div key={ch.id}>
+                        <div
+                          className={`group flex items-center rounded-lg transition-colors ${
+                            joined ? 'bg-[#252A35] text-white' : 'text-[#9AA4B8] hover:bg-[#1F242E] hover:text-white'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void joinVoiceChannel(ch)}
+                            className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-sm text-left"
+                          >
+                            <Volume2
+                              className={`w-4 h-4 shrink-0 ${
+                                joined ? 'text-emerald-400' : 'text-[#727E94]'
+                              }`}
+                            />
+                            <span className="truncate">{ch.name}</span>
+                            {participants.length > 0 && (
+                              <span className="ml-auto text-[11px] font-mono-tabular text-[#7F8B9F]">
+                                {participants.length}
+                              </span>
+                            )}
+                          </button>
+                          {canDeleteChannels && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteChannel(ch.id)}
+                              title="Kanalı sil"
+                              className="opacity-0 group-hover:opacity-100 p-1.5 mr-1 text-[#7F8B9F] hover:text-red-400 transition-opacity"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        {participants.length > 0 && (
+                          <div className="ml-6 mt-1 mb-1.5 space-y-1">
+                            {participants.map((p) => (
+                              <div key={p.socketId} className="flex items-center gap-2 px-2 py-0.5 text-xs text-[#CBD3E1]">
+                                <Avatar name={p.displayName} color={p.color} size="xs" />
+                                <span className="truncate">{p.displayName}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Connected Voice Controls */}
+        {activeVoiceChannel && (
+          <VoiceBar
+            channelName={activeVoiceChannel.name}
+            muted={muted}
+            deafened={deafened}
+            onToggleMute={toggleMute}
+            onToggleDeafen={toggleDeafen}
+            onLeave={leaveVoiceChannel}
+          />
+        )}
+
+        {/* Current User Footer */}
+        <div className="shrink-0 h-14 px-2.5 bg-[#12151B] border-t border-[#2B313E] flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setModal({ type: 'profile' })}
+            className="flex-1 min-w-0 flex items-center gap-2.5 p-1 rounded-lg hover:bg-[#1E222B] transition-colors text-left"
+          >
+            <Avatar name={user.displayName} color={user.color} size="sm" online showPresence />
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-white truncate">{user.displayName}</div>
+              <div className="text-[11px] text-[#7F8B9F] truncate">
+                {user.statusText || `@${user.username}`}
+              </div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setModal({ type: 'profile' })}
+            title="Profil ayarları"
+            aria-label="Profil ayarları"
+            className="p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="Çıkış yap"
+            aria-label="Çıkış yap"
+            className="p-1.5 text-[#9AA4B8] hover:text-red-400 hover:bg-[#252A35] rounded-lg transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </aside>
+    </div>
+  );
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex bg-[#1E222B] text-[#E6E9F0]">
+      {/* Desktop Sidebar */}
+      <div className="hidden lg:flex h-full shrink-0">{sidebarContent}</div>
+
+      {/* Mobile Drawer */}
+      {mobileNavOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-40 bg-black/60 flex"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setMobileNavOpen(false);
+          }}
+        >
+          <div className="h-full shadow-2xl">{sidebarContent}</div>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <main className="flex-1 min-w-0 h-full flex">
+        {showVoiceStage && activeVoiceChannel ? (
+          <VoiceStage
+            channelName={activeVoiceChannel.name}
+            participants={voiceRooms[activeVoiceChannel.id] ?? []}
+            muted={muted}
+            deafened={deafened}
+            micError={micError}
+            livekitConfigured={Boolean(health?.livekitConfigured)}
+            onToggleMute={toggleMute}
+            onToggleDeafen={toggleDeafen}
+            onLeave={leaveVoiceChannel}
+          />
+        ) : activeTextChannel ? (
+          <MessageArea
+            token={token}
+            currentUser={user}
+            channel={activeTextChannel}
+            serverName={viewMode === 'server' ? currentServer?.name : undefined}
+            isServerOwner={isServerOwner}
+            messages={activeMessages}
+            loadingMessages={loadingMessages}
+            typingNames={activeTypingNames}
+            showMembers={showMembers}
+            onToggleMembers={() => setShowMembers((v) => !v)}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
+            onOpenInvite={viewMode === 'server' && currentServer ? () => setModal({ type: 'invite' }) : undefined}
+            onSendMessage={async ({ content, attachment, replyToId }) => {
+              const res = await apiFetch<{ message: Message }>(
+                `/api/channels/${activeTextChannel.id}/messages`,
+                {
+                  method: 'POST',
+                  token,
+                  body: JSON.stringify({ content, attachment, replyToId }),
+                }
+              );
+              setMessagesByChannel((prev) => {
+                const list = prev[activeTextChannel.id] ?? [];
+                if (list.some((m) => m.id === res.message.id)) return prev;
+                return { ...prev, [activeTextChannel.id]: [...list, res.message] };
+              });
+            }}
+            onEditMessage={async (messageId, content) => {
+              await apiFetch(`/api/messages/${messageId}`, {
+                method: 'PATCH',
+                token,
+                body: JSON.stringify({ content }),
+              });
+            }}
+            onDeleteMessage={async (messageId) => {
+              await apiFetch(`/api/messages/${messageId}`, { method: 'DELETE', token });
+            }}
+            onToggleReaction={async (messageId, emoji) => {
+              await apiFetch(`/api/messages/${messageId}/reactions`, {
+                method: 'POST',
+                token,
+                body: JSON.stringify({ emoji }),
+              });
+            }}
+            onTypingChange={(isTyping) => {
+              socketRef.current?.emit(isTyping ? 'typing:start' : 'typing:stop', activeTextChannel.id);
+            }}
+          />
+        ) : (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-[#252A35] flex items-center justify-center mb-4">
+              <AtSign className="w-6 h-6 text-[#9AA4B8]" />
+            </div>
+            <h2 className="text-lg font-semibold text-white mb-1">
+              {viewMode === 'dm' ? 'Özel mesaj seçilmedi' : 'Kanal seçilmedi'}
+            </h2>
+            <p className="text-sm text-[#8F9BB2] max-w-sm">
+              {viewMode === 'dm'
+                ? 'Sol menüden bir sohbet seç veya bir sunucudaki üyeye tıklayarak yeni mesaj başlat.'
+                : 'Soldaki listeden bir metin ya da ses kanalı seçerek başlayabilirsin.'}
+            </p>
+          </div>
+        )}
+
+        {/* Right Members Sidebar */}
+        {viewMode === 'server' && currentServer && showMembers && !showVoiceStage && (
+          <aside className="hidden xl:flex w-[236px] shrink-0 h-full bg-[#171A21] border-l border-[#2B313E] flex-col">
+            <div className="h-14 shrink-0 px-4 border-b border-[#2B313E] flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#9AA4B8]">
+                Üyeler · {currentServer.members.length}
+              </span>
+            </div>
+            <div className="flex-1 overflow-y-auto chat-scroll p-3 space-y-5">
+              {onlineMembers.length > 0 && (
+                <div>
+                  <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
+                    Çevrimiçi · {onlineMembers.length}
+                  </div>
+                  <div className="space-y-0.5">
+                    {onlineMembers.map((member) => (
+                      <button
+                        key={member.id}
+                        type="button"
+                        onClick={() => (member.id === user.id ? setModal({ type: 'profile' }) : void handleOpenDm(member))}
+                        className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left transition-colors"
+                      >
+                        <Avatar name={member.displayName} color={member.color} size="sm" online showPresence />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium text-[#E2E6EF] truncate">
+                            {member.displayName}
+                          </div>
+                          {member.statusText && (
+                            <div className="text-[11px] text-[#7F8B9F] truncate">{member.statusText}</div>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {offlineMembers.length > 0 && (
+                <div>
+                  <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
+                    Çevrimdışı · {offlineMembers.length}
+                  </div>
+                  <div className="space-y-0.5">
+                    {offlineMembers.map((member) => (
+                      <button
+                        key={member.id}
+                        type="button"
+                        onClick={() => void handleOpenDm(member)}
+                        className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left opacity-65 hover:opacity-100 transition-all"
+                      >
+                        <Avatar name={member.displayName} color={member.color} size="sm" online={false} showPresence />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm text-[#B7C0D1] truncate">{member.displayName}</div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+      </main>
+
+      {/* Modals */}
+      {modal?.type === 'server' && (
+        <ServerActionModal
+          onClose={() => setModal(null)}
+          onCreate={handleCreateServer}
+          onJoin={handleJoinServer}
+        />
+      )}
+      {modal?.type === 'channel' && (
+        <CreateChannelModal
+          defaultType={modal.defaultType}
+          onClose={() => setModal(null)}
+          onCreate={handleCreateChannel}
+        />
+      )}
+      {modal?.type === 'invite' && currentServer && (
+        <InviteModal
+          server={currentServer}
+          isOwner={currentServer.ownerId === user.id}
+          onClose={() => setModal(null)}
+          onRegenerate={handleRegenerateInvite}
+        />
+      )}
+      {modal?.type === 'profile' && (
+        <ProfileModal
+          user={user}
+          onClose={() => setModal(null)}
+          onSave={handleSaveProfile}
+        />
+      )}
+    </div>
+  );
+}
