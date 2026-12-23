@@ -38,6 +38,7 @@ import type {
 export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [health, setHealth] = useState<HealthInfo | null>(null);
 
   const [servers, setServers] = useState<ServerSummary[]>([]);
@@ -96,6 +97,14 @@ export default function App() {
     apiFetch<HealthInfo>('/api/health')
       .then(setHealth)
       .catch(() => undefined);
+
+    apiFetch<{ token: string; user: UserProfile }>('/api/auth/me')
+      .then((res) => {
+        setToken(res.token);
+        setUser(res.user);
+      })
+      .catch(() => undefined)
+      .finally(() => setCheckingSession(false));
   }, []);
 
   // Load workspace after auth
@@ -213,6 +222,7 @@ export default function App() {
 
     const socket = io({
       auth: { token },
+      withCredentials: true,
       transports: ['websocket', 'polling'],
     });
     socketRef.current = socket;
@@ -633,6 +643,7 @@ export default function App() {
   }
 
   function handleLogout() {
+    void apiFetch('/api/auth/logout', { method: 'POST', token }).catch(() => undefined);
     leaveVoiceChannel();
     socketRef.current?.disconnect();
     setToken(null);
@@ -642,6 +653,17 @@ export default function App() {
     setMessagesByChannel({});
     setSelectedServerId(null);
     setSelectedChannelId(null);
+  }
+
+  if (checkingSession) {
+    return (
+      <div className="min-h-dvh h-dvh w-full bg-[#111318] text-[#9AA4B8] flex flex-col items-center justify-center gap-3">
+        <div className="w-9 h-9 rounded-xl bg-[#4F6BF6] flex items-center justify-center">
+          <MessageSquare className="w-5 h-5 text-white" />
+        </div>
+        <span className="text-xs">Oturum kontrol ediliyor...</span>
+      </div>
+    );
   }
 
   if (!token || !user) {

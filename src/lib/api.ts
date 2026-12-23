@@ -12,6 +12,7 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const { token, headers, body, ...rest } = options;
   const mergedHeaders: Record<string, string> = {
+    'X-Requested-With': 'mini-discord',
     ...(headers as Record<string, string>),
   };
 
@@ -23,6 +24,7 @@ export async function apiFetch<T>(
   }
 
   const res = await fetch(path, {
+    credentials: 'include',
     ...rest,
     headers: mergedHeaders,
     body,

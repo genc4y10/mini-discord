@@ -322,7 +322,7 @@ function base64UrlDecode(input: string): string {
   return Buffer.from(str, 'base64').toString('utf8');
 }
 
-function signJwt(payload: Record<string, unknown>, secret: string, expiresInSeconds = 60 * 60 * 24 * 7): string {
+function signJwt(payload: Record<string, unknown>, secret: string, expiresInSeconds = 60 * 60 * 24 * 30): string {
   const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const nowSec = Math.floor(Date.now() / 1000);
   const fullPayload = { ...payload, iat: nowSec, exp: nowSec + expiresInSeconds };
@@ -358,6 +358,81 @@ interface AuthedRequest extends Request {
   user?: DbUser;
 }
 
+const SESSION_COOKIE_NAME = 'md_session';
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string' && proto.split(',')[0].trim() === 'https') {
+    return true;
+  }
+  return req.secure;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    `Max-Age=${SESSION_MAX_AGE_SECONDS}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'Path=/',
+    'Max-Age=0',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function hasValidCsrfGuard(req: Request): boolean {
+  if (req.headers['x-requested-with'] === 'mini-discord') return true;
+  const origin = req.headers.origin;
+  const hostHeader = (typeof req.headers['x-forwarded-host'] === 'string'
+    ? req.headers['x-forwarded-host'].split(',')[0].trim()
+    : req.headers.host) || '';
+  if (origin && hostHeader) {
+    try {
+      return new URL(origin).host === hostHeader;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function authenticateToken(token: string | undefined): DbUser | null {
   if (!token) return null;
   const payload = verifyJwt(token, JWT_SECRET);
@@ -367,12 +442,24 @@ function authenticateToken(token: string | undefined): DbUser | null {
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  const cookieToken = !bearerToken ? parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] : undefined;
+  const token = bearerToken ?? cookieToken;
+
   const user = authenticateToken(token);
   if (!user) {
     res.status(401).json({ error: 'Oturum geçersiz veya süresi dolmuş. Lütfen tekrar giriş yapın.' });
     return;
   }
+
+  // Enforce CSRF check on state-changing requests authenticated via cookie
+  if (!bearerToken && cookieToken && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    if (!hasValidCsrfGuard(req)) {
+      res.status(403).json({ error: 'Güvenlik doğrulaması başarısız.' });
+      return;
+    }
+  }
+
   req.user = user;
   next();
 }
@@ -521,8 +608,9 @@ function removeSocketFromVoice(socket: Socket): void {
 }
 
 io.use((socket, next) => {
-  const token = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : undefined;
-  const user = authenticateToken(token);
+  const authToken = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : undefined;
+  const cookieToken = !authToken ? parseCookies(socket.handshake.headers.cookie)[SESSION_COOKIE_NAME] : undefined;
+  const user = authenticateToken(authToken ?? cookieToken);
   if (!user) {
     return next(new Error('Unauthorized'));
   }
@@ -749,6 +837,7 @@ app.post('/api/auth/register', async (req, res) => {
     }
 
     const token = signJwt({ sub: newUser.id, username: newUser.username }, JWT_SECRET);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: sanitizeUser(newUser) });
   } catch (err) {
     console.error('Register error:', err);
@@ -768,6 +857,7 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const token = signJwt({ sub: user.id, username: user.username }, JWT_SECRET);
+    setSessionCookie(req, res, token);
     res.json({ token, user: sanitizeUser(user) });
   } catch (err) {
     console.error('Login error:', err);
@@ -775,8 +865,16 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
 app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
-  res.json({ user: sanitizeUser(req.user!) });
+  const user = req.user!;
+  const refreshedToken = signJwt({ sub: user.id, username: user.username }, JWT_SECRET);
+  setSessionCookie(req, res, refreshedToken);
+  res.json({ token: refreshedToken, user: sanitizeUser(user) });
 });
 
 app.patch('/api/auth/profile', requireAuth, (req: AuthedRequest, res) => {
