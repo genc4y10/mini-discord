@@ -11,11 +11,12 @@ import {
   UserPlus,
   AtSign,
   X,
+  MonitorUp,
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
 import { Avatar } from './components/Avatar';
 import { MessageArea } from './components/MessageArea';
-import { VoiceBar, VoiceStage } from './components/VoiceRoom';
+import { VoiceBar, VoiceStage, type ScreenShareEntry } from './components/VoiceRoom';
 import {
   ServerActionModal,
   CreateChannelModal,
@@ -62,6 +63,8 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [deafened, setDeafened] = useState(false);
   const [micError, setMicError] = useState('');
+  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
+  const [remoteScreenStreams, setRemoteScreenStreams] = useState<Record<string, MediaStream>>({});
 
   // UI chrome
   const [showMembers, setShowMembers] = useState(true);
@@ -77,6 +80,8 @@ export default function App() {
 
   const socketRef = useRef<Socket | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const localScreenStreamRef = useRef<MediaStream | null>(null);
+  const screenSendersRef = useRef<Map<string, RTCRtpSender[]>>(new Map());
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const deafenedRef = useRef(false);
@@ -142,11 +147,20 @@ export default function App() {
       pc.close();
     }
     peerConnectionsRef.current.clear();
+    screenSendersRef.current.clear();
     for (const audio of remoteAudiosRef.current.values()) {
       audio.pause();
       audio.srcObject = null;
     }
     remoteAudiosRef.current.clear();
+    setRemoteScreenStreams({});
+    if (localScreenStreamRef.current) {
+      for (const track of localScreenStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      localScreenStreamRef.current = null;
+    }
+    setLocalScreenStream(null);
     if (localStreamRef.current) {
       for (const track of localStreamRef.current.getTracks()) {
         track.stop();
@@ -170,6 +184,14 @@ export default function App() {
         }
       }
 
+      if (localScreenStreamRef.current) {
+        const senders: RTCRtpSender[] = [];
+        for (const track of localScreenStreamRef.current.getTracks()) {
+          senders.push(pc.addTrack(track, localScreenStreamRef.current));
+        }
+        screenSendersRef.current.set(targetSocketId, senders);
+      }
+
       pc.onicecandidate = (event) => {
         if (event.candidate) {
           socketRef.current?.emit('voice:signal', {
@@ -183,11 +205,32 @@ export default function App() {
       pc.ontrack = (event) => {
         const [stream] = event.streams;
         if (!stream) return;
-        let audio = remoteAudiosRef.current.get(targetSocketId);
+        if (event.track.kind === 'video') {
+          setRemoteScreenStreams((prev) => ({ ...prev, [targetSocketId]: stream }));
+          event.track.onended = () => {
+            setRemoteScreenStreams((prev) => {
+              const next = { ...prev };
+              delete next[targetSocketId];
+              return next;
+            });
+          };
+          stream.onremovetrack = (ev) => {
+            if (ev.track.kind === 'video' && stream.getVideoTracks().length === 0) {
+              setRemoteScreenStreams((prev) => {
+                const next = { ...prev };
+                delete next[targetSocketId];
+                return next;
+              });
+            }
+          };
+          return;
+        }
+        const audioKey = stream.getVideoTracks().length > 0 ? `${targetSocketId}:screen` : targetSocketId;
+        let audio = remoteAudiosRef.current.get(audioKey);
         if (!audio) {
           audio = document.createElement('audio');
           audio.autoplay = true;
-          remoteAudiosRef.current.set(targetSocketId, audio);
+          remoteAudiosRef.current.set(audioKey, audio);
         }
         audio.srcObject = stream;
         audio.muted = deafenedRef.current;
@@ -245,6 +288,23 @@ export default function App() {
         }
         return next;
       });
+      if (activeVoiceChannelIdRef.current === payload.channelId) {
+        const activeSharers = new Set(
+          payload.participants.filter((p) => p.screenSharing).map((p) => p.socketId)
+        );
+        setRemoteScreenStreams((prev) => {
+          let changed = false;
+          const next: Record<string, MediaStream> = {};
+          for (const [sid, stream] of Object.entries(prev)) {
+            if (activeSharers.has(sid)) {
+              next[sid] = stream;
+            } else {
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
     });
 
     socket.on('voice:peers', (payload: { channelId: string; peers: VoiceParticipant[] }) => {
@@ -288,12 +348,21 @@ export default function App() {
         pc.close();
         peerConnectionsRef.current.delete(payload.socketId);
       }
-      const audio = remoteAudiosRef.current.get(payload.socketId);
-      if (audio) {
-        audio.pause();
-        audio.srcObject = null;
-        remoteAudiosRef.current.delete(payload.socketId);
+      screenSendersRef.current.delete(payload.socketId);
+      for (const key of [payload.socketId, `${payload.socketId}:screen`]) {
+        const audio = remoteAudiosRef.current.get(key);
+        if (audio) {
+          audio.pause();
+          audio.srcObject = null;
+          remoteAudiosRef.current.delete(key);
+        }
       }
+      setRemoteScreenStreams((prev) => {
+        if (!(payload.socketId in prev)) return prev;
+        const next = { ...prev };
+        delete next[payload.socketId];
+        return next;
+      });
     });
 
     socket.on('message:new', (payload: { message: Message; isDm?: boolean }) => {
@@ -543,6 +612,112 @@ export default function App() {
         }
       }
     }
+  }
+
+  function renegotiateAllPeers(channelId: string) {
+    for (const [targetSocketId, pc] of peerConnectionsRef.current.entries()) {
+      void pc
+        .createOffer()
+        .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+        .then((offer) => {
+          socketRef.current?.emit('voice:signal', {
+            channelId,
+            targetSocketId,
+            signal: { type: 'offer', sdp: offer },
+          });
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  function stopScreenShare() {
+    const stream = localScreenStreamRef.current;
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        track.stop();
+      }
+      localScreenStreamRef.current = null;
+    }
+    setLocalScreenStream(null);
+
+    for (const [targetSocketId, senders] of screenSendersRef.current.entries()) {
+      const pc = peerConnectionsRef.current.get(targetSocketId);
+      if (pc) {
+        for (const sender of senders) {
+          try {
+            pc.removeTrack(sender);
+          } catch {
+            // Track may already be detached
+          }
+        }
+      }
+    }
+    screenSendersRef.current.clear();
+
+    const channelId = activeVoiceChannelIdRef.current;
+    if (channelId) {
+      renegotiateAllPeers(channelId);
+      socketRef.current?.emit('voice:state', {
+        channelId,
+        screenSharing: false,
+      });
+    }
+  }
+
+  async function toggleScreenShare() {
+    setMicError('');
+    if (localScreenStreamRef.current) {
+      stopScreenShare();
+      return;
+    }
+
+    const channelId = activeVoiceChannelIdRef.current;
+    if (!channelId) return;
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      setMicError('Bu tarayıcı ekran paylaşımını desteklemiyor. Masaüstünde Chrome, Edge veya Firefox kullanabilirsiniz.');
+      return;
+    }
+
+    let screenStream: MediaStream;
+    try {
+      screenStream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30, max: 30 } },
+        audio: true,
+      });
+    } catch {
+      try {
+        screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      } catch {
+        setMicError('Ekran paylaşımı iptal edildi veya tarayıcı izni verilmedi.');
+        return;
+      }
+    }
+
+    localScreenStreamRef.current = screenStream;
+    setLocalScreenStream(screenStream);
+    setShowVoiceStage(true);
+
+    const videoTrack = screenStream.getVideoTracks()[0];
+    if (videoTrack) {
+      videoTrack.onended = () => {
+        stopScreenShare();
+      };
+    }
+
+    for (const [targetSocketId, pc] of peerConnectionsRef.current.entries()) {
+      const senders: RTCRtpSender[] = [];
+      for (const track of screenStream.getTracks()) {
+        senders.push(pc.addTrack(track, screenStream));
+      }
+      screenSendersRef.current.set(targetSocketId, senders);
+    }
+
+    renegotiateAllPeers(channelId);
+    socketRef.current?.emit('voice:state', {
+      channelId,
+      screenSharing: true,
+    });
   }
 
   async function handleCreateServer(name: string) {
@@ -947,7 +1122,10 @@ export default function App() {
                             {participants.map((p) => (
                               <div key={p.socketId} className="flex items-center gap-2 px-2 py-0.5 text-xs text-[#CBD3E1]">
                                 <Avatar name={p.displayName} color={p.color} size="xs" />
-                                <span className="truncate">{p.displayName}</span>
+                                <span className="truncate flex-1">{p.displayName}</span>
+                                {p.screenSharing && (
+                                  <MonitorUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                )}
                               </div>
                             ))}
                           </div>
@@ -967,8 +1145,10 @@ export default function App() {
             channelName={activeVoiceChannel.name}
             muted={muted}
             deafened={deafened}
+            isScreenSharing={Boolean(localScreenStream)}
             onToggleMute={toggleMute}
             onToggleDeafen={toggleDeafen}
+            onToggleScreenShare={() => void toggleScreenShare()}
             onLeave={leaveVoiceChannel}
           />
         )}
@@ -1037,10 +1217,34 @@ export default function App() {
             participants={voiceRooms[activeVoiceChannel.id] ?? []}
             muted={muted}
             deafened={deafened}
+            isScreenSharing={Boolean(localScreenStream)}
+            screenShares={(() => {
+              const entries: ScreenShareEntry[] = [];
+              if (localScreenStream) {
+                entries.push({
+                  socketId: 'local',
+                  displayName: user.displayName,
+                  stream: localScreenStream,
+                  isLocal: true,
+                });
+              }
+              const participants = voiceRooms[activeVoiceChannel.id] ?? [];
+              for (const [sid, stream] of Object.entries(remoteScreenStreams)) {
+                const match = participants.find((p) => p.socketId === sid);
+                entries.push({
+                  socketId: sid,
+                  displayName: match?.displayName ?? 'Katılımcı',
+                  stream,
+                  isLocal: false,
+                });
+              }
+              return entries;
+            })()}
             micError={micError}
             livekitConfigured={Boolean(health?.livekitConfigured)}
             onToggleMute={toggleMute}
             onToggleDeafen={toggleDeafen}
+            onToggleScreenShare={() => void toggleScreenShare()}
             onLeave={leaveVoiceChannel}
             onOpenMobileNav={() => setMobileNavOpen(true)}
           />

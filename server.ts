@@ -6,6 +6,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import multer from 'multer';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
@@ -15,6 +16,15 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const JWT_SECRET = process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0
   ? process.env.JWT_SECRET.trim()
   : crypto.randomBytes(32).toString('hex');
+
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
+const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const SUPABASE_CONFIGURED = Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
+const supabase: SupabaseClient | null = SUPABASE_CONFIGURED
+  ? createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    })
+  : null;
 
 const LIVEKIT_URL = (process.env.LIVEKIT_URL || '').trim();
 const LIVEKIT_API_KEY = (process.env.LIVEKIT_API_KEY || '').trim();
@@ -247,9 +257,408 @@ function loadDb(): Database {
 }
 
 function persistDb(snapshot: Database = db): void {
+  if (SUPABASE_CONFIGURED) return;
   const tmpPath = `${DB_PATH}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8');
   fs.renameSync(tmpPath, DB_PATH);
+}
+
+// ---------------------------------------------------------------------------
+// Supabase Row Mappers & Persistence Helpers
+// ---------------------------------------------------------------------------
+
+interface SupabaseUserRow {
+  id: string;
+  username: string;
+  display_name: string;
+  password_hash: string;
+  color: string;
+  bio: string | null;
+  status_text: string | null;
+  created_at: string;
+}
+
+interface SupabaseServerRow {
+  id: string;
+  name: string;
+  icon_text: string;
+  color: string;
+  owner_id: string;
+  invite_code: string;
+  member_ids: string[] | null;
+  created_at: string;
+}
+
+interface SupabaseChannelRow {
+  id: string;
+  server_id: string | null;
+  name: string;
+  topic: string | null;
+  type: 'text' | 'voice' | 'dm';
+  member_ids: string[] | null;
+  created_at: string;
+}
+
+interface SupabaseMessageRow {
+  id: string;
+  channel_id: string;
+  author_id: string;
+  author_name: string;
+  author_color: string;
+  content: string | null;
+  attachment: DbAttachment | null;
+  reply_to_id: string | null;
+  reply_preview: { authorName: string; content: string } | null;
+  reactions: DbReaction[] | null;
+  edited_at: string | null;
+  is_system: boolean | null;
+  created_at: string;
+}
+
+function rowToUser(row: SupabaseUserRow): DbUser {
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name,
+    passwordHash: row.password_hash,
+    color: row.color,
+    bio: row.bio ?? '',
+    statusText: row.status_text ?? '',
+    createdAt: row.created_at,
+  };
+}
+
+function userToRow(u: DbUser): SupabaseUserRow {
+  return {
+    id: u.id,
+    username: u.username,
+    display_name: u.displayName,
+    password_hash: u.passwordHash,
+    color: u.color,
+    bio: u.bio,
+    status_text: u.statusText,
+    created_at: u.createdAt,
+  };
+}
+
+function rowToServer(row: SupabaseServerRow): DbServer {
+  return {
+    id: row.id,
+    name: row.name,
+    iconText: row.icon_text,
+    color: row.color,
+    ownerId: row.owner_id,
+    inviteCode: row.invite_code,
+    memberIds: Array.isArray(row.member_ids) ? row.member_ids : [],
+    createdAt: row.created_at,
+  };
+}
+
+function serverToRow(s: DbServer): SupabaseServerRow {
+  return {
+    id: s.id,
+    name: s.name,
+    icon_text: s.iconText,
+    color: s.color,
+    owner_id: s.ownerId,
+    invite_code: s.inviteCode,
+    member_ids: s.memberIds,
+    created_at: s.createdAt,
+  };
+}
+
+function rowToChannel(row: SupabaseChannelRow): DbChannel {
+  return {
+    id: row.id,
+    serverId: row.server_id,
+    name: row.name,
+    topic: row.topic ?? '',
+    type: row.type,
+    memberIds: Array.isArray(row.member_ids) ? row.member_ids : [],
+    createdAt: row.created_at,
+  };
+}
+
+function channelToRow(c: DbChannel): SupabaseChannelRow {
+  return {
+    id: c.id,
+    server_id: c.serverId,
+    name: c.name,
+    topic: c.topic,
+    type: c.type,
+    member_ids: c.memberIds ?? [],
+    created_at: c.createdAt,
+  };
+}
+
+function rowToMessage(row: SupabaseMessageRow): DbMessage {
+  return {
+    id: row.id,
+    channelId: row.channel_id,
+    authorId: row.author_id,
+    authorName: row.author_name,
+    authorColor: row.author_color,
+    content: row.content ?? '',
+    attachment: row.attachment ?? null,
+    replyToId: row.reply_to_id ?? null,
+    replyPreview: row.reply_preview ?? null,
+    reactions: Array.isArray(row.reactions) ? row.reactions : [],
+    editedAt: row.edited_at ?? null,
+    isSystem: Boolean(row.is_system),
+    createdAt: row.created_at,
+  };
+}
+
+function messageToRow(m: DbMessage): SupabaseMessageRow {
+  return {
+    id: m.id,
+    channel_id: m.channelId,
+    author_id: m.authorId,
+    author_name: m.authorName,
+    author_color: m.authorColor,
+    content: m.content,
+    attachment: m.attachment,
+    reply_to_id: m.replyToId,
+    reply_preview: m.replyPreview,
+    reactions: m.reactions,
+    edited_at: m.editedAt,
+    is_system: Boolean(m.isSystem),
+    created_at: m.createdAt,
+  };
+}
+
+function upsertCachedUser(u: DbUser): void {
+  const idx = db.users.findIndex((item) => item.id === u.id);
+  if (idx === -1) db.users.push(u);
+  else db.users[idx] = u;
+}
+
+let supabaseReady = false;
+
+async function syncAllFromSupabase(): Promise<void> {
+  if (!supabase) return;
+  try {
+    const [usersRes, serversRes, channelsRes, messagesRes] = await Promise.all([
+      supabase.from('users').select('*').order('created_at', { ascending: true }),
+      supabase.from('servers').select('*').order('created_at', { ascending: true }),
+      supabase.from('channels').select('*').order('created_at', { ascending: true }),
+      supabase.from('messages').select('*').order('created_at', { ascending: true }).limit(2000),
+    ]);
+
+    if (usersRes.error || serversRes.error || channelsRes.error || messagesRes.error) {
+      console.error(
+        'Supabase tabloları okunamadı. supabase/schema.sql dosyasını Supabase SQL Editor içinde çalıştırdığınızdan emin olun:',
+        usersRes.error || serversRes.error || channelsRes.error || messagesRes.error
+      );
+      return;
+    }
+
+    db = {
+      users: (usersRes.data as SupabaseUserRow[]).map(rowToUser),
+      servers: (serversRes.data as SupabaseServerRow[]).map(rowToServer),
+      channels: (channelsRes.data as SupabaseChannelRow[]).map(rowToChannel),
+      messages: (messagesRes.data as SupabaseMessageRow[]).map(rowToMessage),
+    };
+
+    // Ensure default server & channels exist even on a freshly migrated empty database
+    if (db.servers.length === 0) {
+      const seed = makeInitialDb();
+      for (const s of seed.servers) {
+        await supabase.from('servers').upsert(serverToRow(s), { onConflict: 'id' });
+      }
+      for (const c of seed.channels) {
+        await supabase.from('channels').upsert(channelToRow(c), { onConflict: 'id' });
+      }
+      for (const m of seed.messages) {
+        await supabase.from('messages').upsert(messageToRow(m), { onConflict: 'id' });
+      }
+      db.servers = seed.servers;
+      db.channels = seed.channels;
+      db.messages = seed.messages;
+    }
+
+    supabaseReady = true;
+    console.log(
+      `Supabase bağlantısı aktif (${db.users.length} kullanıcı, ${db.servers.length} sunucu, ${db.channels.length} kanal, ${db.messages.length} mesaj).`
+    );
+  } catch (err) {
+    console.error('Supabase başlangıç senkronizasyonu başarısız:', err);
+  }
+}
+
+async function refreshWorkspaceFromSupabase(): Promise<void> {
+  if (!supabase) return;
+  const [usersRes, serversRes, channelsRes] = await Promise.all([
+    supabase.from('users').select('*').order('created_at', { ascending: true }),
+    supabase.from('servers').select('*').order('created_at', { ascending: true }),
+    supabase.from('channels').select('*').order('created_at', { ascending: true }),
+  ]);
+  if (!usersRes.error && usersRes.data) {
+    db.users = (usersRes.data as SupabaseUserRow[]).map(rowToUser);
+  }
+  if (!serversRes.error && serversRes.data) {
+    db.servers = (serversRes.data as SupabaseServerRow[]).map(rowToServer);
+  }
+  if (!channelsRes.error && channelsRes.data) {
+    db.channels = (channelsRes.data as SupabaseChannelRow[]).map(rowToChannel);
+  }
+}
+
+async function supabaseFindUserByUsername(username: string): Promise<DbUser | null> {
+  if (!supabase) {
+    return db.users.find((u) => u.username === username) ?? null;
+  }
+  const { data, error } = await supabase
+    .from('users')
+    .select('*')
+    .eq('username', username)
+    .maybeSingle();
+  if (error) {
+    console.error('Supabase kullanıcı sorgu hatası:', error.message);
+    throw new Error('Veritabanı sorgusu başarısız oldu.');
+  }
+  if (!data) return null;
+  const user = rowToUser(data as SupabaseUserRow);
+  upsertCachedUser(user);
+  return user;
+}
+
+async function supabaseFindUserById(id: string): Promise<DbUser | null> {
+  if (!supabase) {
+    return db.users.find((u) => u.id === id) ?? null;
+  }
+  const { data, error } = await supabase
+    .from('users')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+  if (error) {
+    console.error('Supabase kullanıcı kimlik sorgu hatası:', error.message);
+    return db.users.find((u) => u.id === id) ?? null;
+  }
+  if (!data) return null;
+  const user = rowToUser(data as SupabaseUserRow);
+  upsertCachedUser(user);
+  return user;
+}
+
+async function supabaseInsertUser(user: DbUser): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.from('users').insert(userToRow(user));
+  if (error) {
+    console.error('Supabase kullanıcı ekleme hatası:', error.message);
+    throw error;
+  }
+}
+
+async function supabaseUpdateUser(user: DbUser): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase
+    .from('users')
+    .update({
+      display_name: user.displayName,
+      bio: user.bio,
+      status_text: user.statusText,
+      color: user.color,
+    })
+    .eq('id', user.id);
+  if (error) {
+    console.error('Supabase kullanıcı güncelleme hatası:', error.message);
+    throw error;
+  }
+}
+
+async function supabaseUpsertServer(server: DbServer): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.from('servers').upsert(serverToRow(server), { onConflict: 'id' });
+  if (error) {
+    console.error('Supabase sunucu kayıt hatası:', error.message);
+    throw error;
+  }
+}
+
+async function supabaseInsertChannel(channel: DbChannel): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.from('channels').upsert(channelToRow(channel), { onConflict: 'id' });
+  if (error) {
+    console.error('Supabase kanal kayıt hatası:', error.message);
+    throw error;
+  }
+}
+
+async function supabaseDeleteChannel(channelId: string): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.from('channels').delete().eq('id', channelId);
+  if (error) {
+    console.error('Supabase kanal silme hatası:', error.message);
+    throw error;
+  }
+}
+
+async function supabaseInsertMessage(msg: DbMessage): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.from('messages').insert(messageToRow(msg));
+  if (error) {
+    console.error('Supabase mesaj kayıt hatası:', error.message);
+    throw error;
+  }
+}
+
+async function supabaseUpdateMessage(msg: DbMessage): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase
+    .from('messages')
+    .update({ content: msg.content, edited_at: msg.editedAt })
+    .eq('id', msg.id);
+  if (error) {
+    console.error('Supabase mesaj güncelleme hatası:', error.message);
+    throw error;
+  }
+}
+
+async function supabaseDeleteMessage(messageId: string): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.from('messages').delete().eq('id', messageId);
+  if (error) {
+    console.error('Supabase mesaj silme hatası:', error.message);
+    throw error;
+  }
+}
+
+async function supabaseUpdateMessageReactions(messageId: string, reactions: DbReaction[]): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase
+    .from('messages')
+    .update({ reactions })
+    .eq('id', messageId);
+  if (error) {
+    console.error('Supabase tepki güncelleme hatası:', error.message);
+    throw error;
+  }
+}
+
+async function supabaseLoadChannelMessages(channelId: string, limit: number): Promise<DbMessage[]> {
+  if (!supabase) {
+    return db.messages.filter((m) => m.channelId === channelId).slice(-limit);
+  }
+  const { data, error } = await supabase
+    .from('messages')
+    .select('*')
+    .eq('channel_id', channelId)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) {
+    console.error('Supabase mesaj listeleme hatası:', error.message);
+    return db.messages.filter((m) => m.channelId === channelId).slice(-limit);
+  }
+  const rows = (data as SupabaseMessageRow[]).map(rowToMessage).reverse();
+  // Merge into local cache for fast reply preview lookups
+  for (const m of rows) {
+    if (!db.messages.some((existing) => existing.id === m.id)) {
+      db.messages.push(m);
+    }
+  }
+  return rows;
 }
 
 function sanitizeUser(u: DbUser) {
@@ -433,11 +842,16 @@ function hasValidCsrfGuard(req: Request): boolean {
   return false;
 }
 
-function authenticateToken(token: string | undefined): DbUser | null {
+async function authenticateTokenAsync(token: string | undefined): Promise<DbUser | null> {
   if (!token) return null;
   const payload = verifyJwt(token, JWT_SECRET);
   if (!payload || typeof payload.sub !== 'string') return null;
-  return db.users.find((u) => u.id === payload.sub) ?? null;
+  const cached = db.users.find((u) => u.id === payload.sub);
+  if (cached) return cached;
+  if (supabase) {
+    return await supabaseFindUserById(payload.sub);
+  }
+  return null;
 }
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
@@ -446,22 +860,27 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   const cookieToken = !bearerToken ? parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] : undefined;
   const token = bearerToken ?? cookieToken;
 
-  const user = authenticateToken(token);
-  if (!user) {
-    res.status(401).json({ error: 'Oturum geçersiz veya süresi dolmuş. Lütfen tekrar giriş yapın.' });
-    return;
-  }
+  authenticateTokenAsync(token)
+    .then((user) => {
+      if (!user) {
+        res.status(401).json({ error: 'Oturum geçersiz veya süresi dolmuş. Lütfen tekrar giriş yapın.' });
+        return;
+      }
 
-  // Enforce CSRF check on state-changing requests authenticated via cookie
-  if (!bearerToken && cookieToken && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-    if (!hasValidCsrfGuard(req)) {
-      res.status(403).json({ error: 'Güvenlik doğrulaması başarısız.' });
-      return;
-    }
-  }
+      // Enforce CSRF check on state-changing requests authenticated via cookie
+      if (!bearerToken && cookieToken && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+        if (!hasValidCsrfGuard(req)) {
+          res.status(403).json({ error: 'Güvenlik doğrulaması başarısız.' });
+          return;
+        }
+      }
 
-  req.user = user;
-  next();
+      req.user = user;
+      next();
+    })
+    .catch(() => {
+      res.status(401).json({ error: 'Oturum doğrulanamadı. Lütfen tekrar giriş yapın.' });
+    });
 }
 
 function canAccessChannel(userId: string, channel: DbChannel): boolean {
@@ -567,6 +986,7 @@ interface VoiceMemberState {
   color: string;
   muted: boolean;
   deafened: boolean;
+  screenSharing: boolean;
 }
 
 const onlineUsers = new Map<string, Set<string>>(); // userId -> socketIds
@@ -610,12 +1030,15 @@ function removeSocketFromVoice(socket: Socket): void {
 io.use((socket, next) => {
   const authToken = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : undefined;
   const cookieToken = !authToken ? parseCookies(socket.handshake.headers.cookie)[SESSION_COOKIE_NAME] : undefined;
-  const user = authenticateToken(authToken ?? cookieToken);
-  if (!user) {
-    return next(new Error('Unauthorized'));
-  }
-  socket.data.userId = user.id;
-  next();
+  authenticateTokenAsync(authToken ?? cookieToken)
+    .then((user) => {
+      if (!user) {
+        return next(new Error('Unauthorized'));
+      }
+      socket.data.userId = user.id;
+      next();
+    })
+    .catch(() => next(new Error('Unauthorized')));
 });
 
 io.on('connection', (socket) => {
@@ -705,6 +1128,7 @@ io.on('connection', (socket) => {
       color: currentUser.color,
       muted: Boolean(payload?.muted),
       deafened: Boolean(payload?.deafened),
+      screenSharing: false,
     };
     room.set(socket.id, memberState);
     socket.join(`voice:${channelId}`);
@@ -717,13 +1141,14 @@ io.on('connection', (socket) => {
     removeSocketFromVoice(socket);
   });
 
-  socket.on('voice:state', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown }) => {
+  socket.on('voice:state', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown; screenSharing?: unknown }) => {
     const channelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
     const room = voiceRooms.get(channelId);
     const state = room?.get(socket.id);
     if (!room || !state) return;
-    state.muted = Boolean(payload?.muted);
-    state.deafened = Boolean(payload?.deafened);
+    if (typeof payload?.muted === 'boolean') state.muted = payload.muted;
+    if (typeof payload?.deafened === 'boolean') state.deafened = payload.deafened;
+    if (typeof payload?.screenSharing === 'boolean') state.screenSharing = payload.screenSharing;
     io.emit('voice:update', { channelId, participants: Array.from(room.values()) });
   });
 
@@ -762,24 +1187,23 @@ app.get('/api/health', (_req, res) => {
     uptime: Math.floor(process.uptime()),
     livekitConfigured: LIVEKIT_CONFIGURED,
     livekitUrl: LIVEKIT_CONFIGURED ? LIVEKIT_URL : null,
+    database: SUPABASE_CONFIGURED ? (supabaseReady ? 'supabase' : 'supabase-pending') : 'local',
   });
 });
 
-app.get('/api/download-project', (req, res) => {
-  const format = req.query.format === 'targz' ? 'targz' : 'zip';
-  const fileName = format === 'targz' ? 'mini-discord.tar.gz' : 'mini-discord.zip';
-  const contentType = format === 'targz' ? 'application/gzip' : 'application/zip';
+app.get('/api/download-project', (_req, res) => {
+  const fileName = 'mini-discord.zip';
   const candidates = [
     path.resolve(process.cwd(), 'public', fileName),
     path.resolve(process.cwd(), 'dist', fileName),
   ];
   const filePath = candidates.find((p) => fs.existsSync(p));
   if (!filePath) {
-    res.status(404).json({ error: 'İndirilebilir proje arşivi bulunamadı.' });
+    res.status(404).json({ error: 'İndirilebilir proje ZIP dosyası bulunamadı.' });
     return;
   }
   const buf = fs.readFileSync(filePath);
-  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
   res.setHeader('Content-Length', String(buf.length));
   res.setHeader('Content-Encoding', 'identity');
@@ -802,7 +1226,9 @@ app.post('/api/auth/register', async (req, res) => {
       res.status(400).json({ error: 'Şifre en az 6 karakter olmalıdır.' });
       return;
     }
-    if (db.users.some((u) => u.username === rawUsername)) {
+
+    const existing = await supabaseFindUserByUsername(rawUsername);
+    if (existing) {
       res.status(409).json({ error: 'Bu kullanıcı adı zaten alınmış.' });
       return;
     }
@@ -820,12 +1246,30 @@ app.post('/api/auth/register', async (req, res) => {
       createdAt: new Date().toISOString(),
     };
 
-    db.users.push(newUser);
+    if (supabase) {
+      try {
+        await supabaseInsertUser(newUser);
+      } catch (dbErr) {
+        const code = (dbErr as { code?: string })?.code;
+        if (code === '23505') {
+          res.status(409).json({ error: 'Bu kullanıcı adı zaten alınmış.' });
+          return;
+        }
+        res.status(500).json({ error: 'Kullanıcı veritabanına kaydedilemedi. Supabase ayarlarını kontrol edin.' });
+        return;
+      }
+      await refreshWorkspaceFromSupabase();
+    }
+
+    upsertCachedUser(newUser);
 
     // Auto-join default server "Genel Merkez"
     const defaultServer = db.servers.find((s) => s.id === 'srv-genel-merkez') ?? db.servers[0];
     if (defaultServer && !defaultServer.memberIds.includes(newUser.id)) {
       defaultServer.memberIds.push(newUser.id);
+      if (supabase) {
+        await supabaseUpsertServer(defaultServer);
+      }
     }
     persistDb();
 
@@ -850,7 +1294,12 @@ app.post('/api/auth/login', async (req, res) => {
     const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    const user = db.users.find((u) => u.username === rawUsername);
+    if (!rawUsername || !password) {
+      res.status(400).json({ error: 'Kullanıcı adı ve şifre zorunludur.' });
+      return;
+    }
+
+    const user = await supabaseFindUserByUsername(rawUsername);
     if (!user || !(await verifyPassword(password, user.passwordHash))) {
       res.status(401).json({ error: 'Kullanıcı adı veya şifre hatalı.' });
       return;
@@ -877,24 +1326,33 @@ app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
   res.json({ token: refreshedToken, user: sanitizeUser(user) });
 });
 
-app.patch('/api/auth/profile', requireAuth, (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 32) : undefined;
-  const bio = typeof req.body?.bio === 'string' ? req.body.bio.trim().slice(0, 160) : undefined;
-  const statusText = typeof req.body?.statusText === 'string' ? req.body.statusText.trim().slice(0, 60) : undefined;
-  const color = typeof req.body?.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(req.body.color)
-    ? req.body.color
-    : undefined;
+app.patch('/api/auth/profile', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const user = req.user!;
+    const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 32) : undefined;
+    const bio = typeof req.body?.bio === 'string' ? req.body.bio.trim().slice(0, 160) : undefined;
+    const statusText = typeof req.body?.statusText === 'string' ? req.body.statusText.trim().slice(0, 60) : undefined;
+    const color = typeof req.body?.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(req.body.color)
+      ? req.body.color
+      : undefined;
 
-  if (displayName && displayName.length >= 2) user.displayName = displayName;
-  if (bio !== undefined) user.bio = bio;
-  if (statusText !== undefined) user.statusText = statusText;
-  if (color) user.color = color;
+    if (displayName && displayName.length >= 2) user.displayName = displayName;
+    if (bio !== undefined) user.bio = bio;
+    if (statusText !== undefined) user.statusText = statusText;
+    if (color) user.color = color;
 
-  persistDb();
-  const safe = sanitizeUser(user);
-  io.emit('user:updated', { user: safe });
-  res.json({ user: safe });
+    if (supabase) {
+      await supabaseUpdateUser(user);
+    }
+    upsertCachedUser(user);
+    persistDb();
+    const safe = sanitizeUser(user);
+    io.emit('user:updated', { user: safe });
+    res.json({ user: safe });
+  } catch (err) {
+    console.error('Profile update error:', err);
+    res.status(500).json({ error: 'Profil güncellenemedi.' });
+  }
 });
 
 // Servers & Channels
@@ -910,199 +1368,257 @@ function buildServerSummary(server: DbServer) {
   };
 }
 
-app.get('/api/servers', requireAuth, (req: AuthedRequest, res) => {
-  const userId = req.user!.id;
-  const servers = db.servers
-    .filter((s) => s.memberIds.includes(userId))
-    .map(buildServerSummary);
-  res.json({
-    servers,
-    onlineUserIds: getOnlineUserIds(),
-    voiceRooms: getVoiceRoomsSnapshot(),
-  });
-});
-
-app.post('/api/servers', requireAuth, (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 40) : '';
-  if (name.length < 2) {
-    res.status(400).json({ error: 'Sunucu adı en az 2 karakter olmalıdır.' });
-    return;
-  }
-
-  const now = new Date().toISOString();
-  const serverId = `srv-${crypto.randomUUID()}`;
-  const server: DbServer = {
-    id: serverId,
-    name,
-    iconText: makeServerIconText(name),
-    color: pickColor(serverId),
-    ownerId: user.id,
-    inviteCode: makeInviteCode(),
-    memberIds: [user.id],
-    createdAt: now,
-  };
-
-  const textChannel: DbChannel = {
-    id: `chn-${crypto.randomUUID()}`,
-    serverId,
-    name: 'genel',
-    topic: `${name} sunucusunun ana metin kanalı.`,
-    type: 'text',
-    createdAt: now,
-  };
-  const voiceChannel: DbChannel = {
-    id: `chn-${crypto.randomUUID()}`,
-    serverId,
-    name: 'Sesli Oda',
-    topic: 'Anlık sesli sohbet.',
-    type: 'voice',
-    createdAt: now,
-  };
-
-  db.servers.push(server);
-  db.channels.push(textChannel, voiceChannel);
-  db.messages.push({
-    id: `msg-${crypto.randomUUID()}`,
-    channelId: textChannel.id,
-    authorId: 'system',
-    authorName: 'Mini Discord',
-    authorColor: server.color,
-    content: `${name} sunucusu oluşturuldu. Davet kodu: ${server.inviteCode}`,
-    attachment: null,
-    replyToId: null,
-    replyPreview: null,
-    reactions: [],
-    editedAt: null,
-    isSystem: true,
-    createdAt: now,
-  });
-
-  persistDb();
-
-  // Make creator's active sockets join the server room
-  const userSockets = onlineUsers.get(user.id);
-  if (userSockets) {
-    for (const sid of userSockets) {
-      io.sockets.sockets.get(sid)?.join(`server:${serverId}`);
+app.get('/api/servers', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    if (supabase) {
+      await refreshWorkspaceFromSupabase();
     }
-  }
-
-  res.status(201).json({ server: buildServerSummary(server) });
-});
-
-app.post('/api/servers/join', requireAuth, (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const code = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim().toUpperCase() : '';
-  if (!code) {
-    res.status(400).json({ error: 'Lütfen geçerli bir davet kodu girin.' });
-    return;
-  }
-
-  const server = db.servers.find((s) => s.inviteCode.toUpperCase() === code);
-  if (!server) {
-    res.status(404).json({ error: 'Bu davet koduna ait bir sunucu bulunamadı.' });
-    return;
-  }
-
-  const alreadyMember = server.memberIds.includes(user.id);
-  if (!alreadyMember) {
-    server.memberIds.push(user.id);
-    persistDb();
-    io.to(`server:${server.id}`).emit('server:member_joined', {
-      serverId: server.id,
-      member: sanitizeUser(user),
+    const userId = req.user!.id;
+    const servers = db.servers
+      .filter((s) => s.memberIds.includes(userId))
+      .map(buildServerSummary);
+    res.json({
+      servers,
+      onlineUserIds: getOnlineUserIds(),
+      voiceRooms: getVoiceRoomsSnapshot(),
     });
+  } catch (err) {
+    console.error('Servers fetch error:', err);
+    res.status(500).json({ error: 'Sunucu listesi alınamadı.' });
   }
+});
 
-  const userSockets = onlineUsers.get(user.id);
-  if (userSockets) {
-    for (const sid of userSockets) {
-      io.sockets.sockets.get(sid)?.join(`server:${server.id}`);
+app.post('/api/servers', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const user = req.user!;
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 40) : '';
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Sunucu adı en az 2 karakter olmalıdır.' });
+      return;
     }
-  }
 
-  res.json({ server: buildServerSummary(server), alreadyMember });
+    const now = new Date().toISOString();
+    const serverId = `srv-${crypto.randomUUID()}`;
+    const server: DbServer = {
+      id: serverId,
+      name,
+      iconText: makeServerIconText(name),
+      color: pickColor(serverId),
+      ownerId: user.id,
+      inviteCode: makeInviteCode(),
+      memberIds: [user.id],
+      createdAt: now,
+    };
+
+    const textChannel: DbChannel = {
+      id: `chn-${crypto.randomUUID()}`,
+      serverId,
+      name: 'genel',
+      topic: `${name} sunucusunun ana metin kanalı.`,
+      type: 'text',
+      createdAt: now,
+    };
+    const voiceChannel: DbChannel = {
+      id: `chn-${crypto.randomUUID()}`,
+      serverId,
+      name: 'Sesli Oda',
+      topic: 'Anlık sesli sohbet ve ekran paylaşımı.',
+      type: 'voice',
+      createdAt: now,
+    };
+    const welcomeMessage: DbMessage = {
+      id: `msg-${crypto.randomUUID()}`,
+      channelId: textChannel.id,
+      authorId: 'system',
+      authorName: 'Mini Discord',
+      authorColor: server.color,
+      content: `${name} sunucusu oluşturuldu. Davet kodu: ${server.inviteCode}`,
+      attachment: null,
+      replyToId: null,
+      replyPreview: null,
+      reactions: [],
+      editedAt: null,
+      isSystem: true,
+      createdAt: now,
+    };
+
+    if (supabase) {
+      await supabaseUpsertServer(server);
+      await supabaseInsertChannel(textChannel);
+      await supabaseInsertChannel(voiceChannel);
+      await supabaseInsertMessage(welcomeMessage);
+    }
+
+    db.servers.push(server);
+    db.channels.push(textChannel, voiceChannel);
+    db.messages.push(welcomeMessage);
+    persistDb();
+
+    // Make creator's active sockets join the server room
+    const userSockets = onlineUsers.get(user.id);
+    if (userSockets) {
+      for (const sid of userSockets) {
+        io.sockets.sockets.get(sid)?.join(`server:${serverId}`);
+      }
+    }
+
+    res.status(201).json({ server: buildServerSummary(server) });
+  } catch (err) {
+    console.error('Server create error:', err);
+    res.status(500).json({ error: 'Sunucu oluşturulamadı.' });
+  }
 });
 
-app.post('/api/servers/:serverId/invite', requireAuth, (req: AuthedRequest, res) => {
-  const server = db.servers.find((s) => s.id === req.params.serverId);
-  if (!server) {
-    res.status(404).json({ error: 'Sunucu bulunamadı.' });
-    return;
+app.post('/api/servers/join', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const user = req.user!;
+    const code = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim().toUpperCase() : '';
+    if (!code) {
+      res.status(400).json({ error: 'Lütfen geçerli bir davet kodu girin.' });
+      return;
+    }
+
+    if (supabase) {
+      await refreshWorkspaceFromSupabase();
+    }
+
+    const server = db.servers.find((s) => s.inviteCode.toUpperCase() === code);
+    if (!server) {
+      res.status(404).json({ error: 'Bu davet koduna ait bir sunucu bulunamadı.' });
+      return;
+    }
+
+    const alreadyMember = server.memberIds.includes(user.id);
+    if (!alreadyMember) {
+      server.memberIds.push(user.id);
+      if (supabase) {
+        await supabaseUpsertServer(server);
+      }
+      persistDb();
+      io.to(`server:${server.id}`).emit('server:member_joined', {
+        serverId: server.id,
+        member: sanitizeUser(user),
+      });
+    }
+
+    const userSockets = onlineUsers.get(user.id);
+    if (userSockets) {
+      for (const sid of userSockets) {
+        io.sockets.sockets.get(sid)?.join(`server:${server.id}`);
+      }
+    }
+
+    res.json({ server: buildServerSummary(server), alreadyMember });
+  } catch (err) {
+    console.error('Server join error:', err);
+    res.status(500).json({ error: 'Sunucuya katılınamadı.' });
   }
-  if (server.ownerId !== req.user!.id) {
-    res.status(403).json({ error: 'Davet kodunu yalnızca sunucu sahibi yenileyebilir.' });
-    return;
-  }
-  server.inviteCode = makeInviteCode();
-  persistDb();
-  res.json({ inviteCode: server.inviteCode });
 });
 
-app.post('/api/servers/:serverId/channels', requireAuth, (req: AuthedRequest, res) => {
-  const server = db.servers.find((s) => s.id === req.params.serverId);
-  if (!server) {
-    res.status(404).json({ error: 'Sunucu bulunamadı.' });
-    return;
+app.post('/api/servers/:serverId/invite', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const server = db.servers.find((s) => s.id === req.params.serverId);
+    if (!server) {
+      res.status(404).json({ error: 'Sunucu bulunamadı.' });
+      return;
+    }
+    if (server.ownerId !== req.user!.id) {
+      res.status(403).json({ error: 'Davet kodunu yalnızca sunucu sahibi yenileyebilir.' });
+      return;
+    }
+    server.inviteCode = makeInviteCode();
+    if (supabase) {
+      await supabaseUpsertServer(server);
+    }
+    persistDb();
+    res.json({ inviteCode: server.inviteCode });
+  } catch (err) {
+    console.error('Invite regenerate error:', err);
+    res.status(500).json({ error: 'Davet kodu yenilenemedi.' });
   }
-  if (!server.memberIds.includes(req.user!.id)) {
-    res.status(403).json({ error: 'Bu sunucuya erişiminiz yok.' });
-    return;
-  }
-  if (server.ownerId !== 'system' && server.ownerId !== req.user!.id) {
-    res.status(403).json({ error: 'Kanal oluşturmak için sunucu sahibi olmalısınız.' });
-    return;
-  }
-
-  const type = req.body?.type === 'voice' ? 'voice' : 'text';
-  const name = normalizeChannelName(typeof req.body?.name === 'string' ? req.body.name : '', type);
-  const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim().slice(0, 120) : '';
-  if (name.length < 2) {
-    res.status(400).json({ error: 'Kanal adı en az 2 geçerli karakter olmalıdır.' });
-    return;
-  }
-
-  const channel: DbChannel = {
-    id: `chn-${crypto.randomUUID()}`,
-    serverId: server.id,
-    name,
-    topic,
-    type,
-    createdAt: new Date().toISOString(),
-  };
-
-  db.channels.push(channel);
-  persistDb();
-
-  io.to(`server:${server.id}`).emit('channel:created', { channel });
-  res.status(201).json({ channel });
 });
 
-app.delete('/api/channels/:channelId', requireAuth, (req: AuthedRequest, res) => {
-  const idx = db.channels.findIndex((c) => c.id === req.params.channelId);
-  if (idx === -1) {
-    res.status(404).json({ error: 'Kanal bulunamadı.' });
-    return;
-  }
-  const channel = db.channels[idx];
-  const server = channel.serverId ? db.servers.find((s) => s.id === channel.serverId) : null;
-  if (!server || server.ownerId !== req.user!.id) {
-    res.status(403).json({ error: 'Kanalı yalnızca sunucu sahibi silebilir.' });
-    return;
-  }
-  const serverChannels = db.channels.filter((c) => c.serverId === server.id && c.type === channel.type);
-  if (channel.type === 'text' && serverChannels.length <= 1) {
-    res.status(400).json({ error: 'Sunucudaki son metin kanalı silinemez.' });
-    return;
-  }
+app.post('/api/servers/:serverId/channels', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const server = db.servers.find((s) => s.id === req.params.serverId);
+    if (!server) {
+      res.status(404).json({ error: 'Sunucu bulunamadı.' });
+      return;
+    }
+    if (!server.memberIds.includes(req.user!.id)) {
+      res.status(403).json({ error: 'Bu sunucuya erişiminiz yok.' });
+      return;
+    }
+    if (server.ownerId !== 'system' && server.ownerId !== req.user!.id) {
+      res.status(403).json({ error: 'Kanal oluşturmak için sunucu sahibi olmalısınız.' });
+      return;
+    }
 
-  db.channels.splice(idx, 1);
-  db.messages = db.messages.filter((m) => m.channelId !== channel.id);
-  persistDb();
+    const type = req.body?.type === 'voice' ? 'voice' : 'text';
+    const name = normalizeChannelName(typeof req.body?.name === 'string' ? req.body.name : '', type);
+    const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim().slice(0, 120) : '';
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Kanal adı en az 2 geçerli karakter olmalıdır.' });
+      return;
+    }
 
-  io.to(`server:${server.id}`).emit('channel:deleted', { serverId: server.id, channelId: channel.id });
-  res.json({ ok: true });
+    const channel: DbChannel = {
+      id: `chn-${crypto.randomUUID()}`,
+      serverId: server.id,
+      name,
+      topic,
+      type,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (supabase) {
+      await supabaseInsertChannel(channel);
+    }
+
+    db.channels.push(channel);
+    persistDb();
+
+    io.to(`server:${server.id}`).emit('channel:created', { channel });
+    res.status(201).json({ channel });
+  } catch (err) {
+    console.error('Channel create error:', err);
+    res.status(500).json({ error: 'Kanal oluşturulamadı.' });
+  }
+});
+
+app.delete('/api/channels/:channelId', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const idx = db.channels.findIndex((c) => c.id === req.params.channelId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Kanal bulunamadı.' });
+      return;
+    }
+    const channel = db.channels[idx];
+    const server = channel.serverId ? db.servers.find((s) => s.id === channel.serverId) : null;
+    if (!server || server.ownerId !== req.user!.id) {
+      res.status(403).json({ error: 'Kanalı yalnızca sunucu sahibi silebilir.' });
+      return;
+    }
+    const serverChannels = db.channels.filter((c) => c.serverId === server.id && c.type === channel.type);
+    if (channel.type === 'text' && serverChannels.length <= 1) {
+      res.status(400).json({ error: 'Sunucudaki son metin kanalı silinemez.' });
+      return;
+    }
+
+    if (supabase) {
+      await supabaseDeleteChannel(channel.id);
+    }
+
+    db.channels.splice(idx, 1);
+    db.messages = db.messages.filter((m) => m.channelId !== channel.id);
+    persistDb();
+
+    io.to(`server:${server.id}`).emit('channel:deleted', { serverId: server.id, channelId: channel.id });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Channel delete error:', err);
+    res.status(500).json({ error: 'Kanal silinemedi.' });
+  }
 });
 
 // Direct Messages
@@ -1129,272 +1645,323 @@ app.get('/api/dm/conversations', requireAuth, (req: AuthedRequest, res) => {
   res.json({ conversations });
 });
 
-app.post('/api/dm/open', requireAuth, (req: AuthedRequest, res) => {
-  const userId = req.user!.id;
-  const peerId = typeof req.body?.peerId === 'string' ? req.body.peerId : '';
-  if (!peerId || peerId === userId) {
-    res.status(400).json({ error: 'Geçersiz kullanıcı seçildi.' });
-    return;
-  }
-  const peer = db.users.find((u) => u.id === peerId);
-  if (!peer) {
-    res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
-    return;
-  }
-  const sharesServer = db.servers.some(
-    (s) => s.memberIds.includes(userId) && s.memberIds.includes(peerId)
-  );
-  if (!sharesServer) {
-    res.status(403).json({ error: 'Özel mesaj başlatmak için aynı sunucuda olmalısınız.' });
-    return;
-  }
+app.post('/api/dm/open', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const userId = req.user!.id;
+    const peerId = typeof req.body?.peerId === 'string' ? req.body.peerId : '';
+    if (!peerId || peerId === userId) {
+      res.status(400).json({ error: 'Geçersiz kullanıcı seçildi.' });
+      return;
+    }
+    const peer = db.users.find((u) => u.id === peerId) ?? (await supabaseFindUserById(peerId));
+    if (!peer) {
+      res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+      return;
+    }
+    const sharesServer = db.servers.some(
+      (s) => s.memberIds.includes(userId) && s.memberIds.includes(peerId)
+    );
+    if (!sharesServer) {
+      res.status(403).json({ error: 'Özel mesaj başlatmak için aynı sunucuda olmalısınız.' });
+      return;
+    }
 
-  let dm = db.channels.find(
-    (c) =>
-      c.type === 'dm' &&
-      c.memberIds?.length === 2 &&
-      c.memberIds.includes(userId) &&
-      c.memberIds.includes(peerId)
-  );
+    let dm = db.channels.find(
+      (c) =>
+        c.type === 'dm' &&
+        c.memberIds?.length === 2 &&
+        c.memberIds.includes(userId) &&
+        c.memberIds.includes(peerId)
+    );
 
-  if (!dm) {
-    dm = {
-      id: `dm-${crypto.randomUUID()}`,
-      serverId: null,
-      name: peer.displayName,
-      topic: `${peer.displayName} ile özel sohbet`,
-      type: 'dm',
-      memberIds: [userId, peerId],
-      createdAt: new Date().toISOString(),
-    };
-    db.channels.push(dm);
-    persistDb();
+    if (!dm) {
+      dm = {
+        id: `dm-${crypto.randomUUID()}`,
+        serverId: null,
+        name: peer.displayName,
+        topic: `${peer.displayName} ile özel sohbet`,
+        type: 'dm',
+        memberIds: [userId, peerId],
+        createdAt: new Date().toISOString(),
+      };
+      if (supabase) {
+        await supabaseInsertChannel(dm);
+      }
+      db.channels.push(dm);
+      persistDb();
+    }
+
+    const msgs = db.messages.filter((m) => m.channelId === dm!.id);
+    const lastMessage = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+    res.json({
+      conversation: {
+        channelId: dm.id,
+        peer: sanitizeUser(peer),
+        lastMessage,
+        updatedAt: lastMessage?.createdAt ?? dm.createdAt,
+      },
+    });
+  } catch (err) {
+    console.error('DM open error:', err);
+    res.status(500).json({ error: 'Özel mesaj açılamadı.' });
   }
-
-  const msgs = db.messages.filter((m) => m.channelId === dm!.id);
-  const lastMessage = msgs.length > 0 ? msgs[msgs.length - 1] : null;
-  res.json({
-    conversation: {
-      channelId: dm.id,
-      peer: sanitizeUser(peer),
-      lastMessage,
-      updatedAt: lastMessage?.createdAt ?? dm.createdAt,
-    },
-  });
 });
 
 // Messages
-app.get('/api/channels/:channelId/messages', requireAuth, (req: AuthedRequest, res) => {
-  const channel = db.channels.find((c) => c.id === req.params.channelId);
-  if (!channel) {
-    res.status(404).json({ error: 'Kanal bulunamadı.' });
-    return;
-  }
-  if (!canAccessChannel(req.user!.id, channel)) {
-    res.status(403).json({ error: 'Bu kanala erişiminiz yok.' });
-    return;
-  }
+app.get('/api/channels/:channelId/messages', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const channel = db.channels.find((c) => c.id === req.params.channelId);
+    if (!channel) {
+      res.status(404).json({ error: 'Kanal bulunamadı.' });
+      return;
+    }
+    if (!canAccessChannel(req.user!.id, channel)) {
+      res.status(403).json({ error: 'Bu kanala erişiminiz yok.' });
+      return;
+    }
 
-  const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-  const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+    const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
 
-  let list = db.messages.filter((m) => m.channelId === channel.id);
-  if (query) {
-    list = list.filter(
-      (m) => m.content.toLowerCase().includes(query) || m.authorName.toLowerCase().includes(query)
-    );
+    let list = supabase
+      ? await supabaseLoadChannelMessages(channel.id, limit)
+      : db.messages.filter((m) => m.channelId === channel.id);
+
+    if (query) {
+      list = list.filter(
+        (m) => m.content.toLowerCase().includes(query) || m.authorName.toLowerCase().includes(query)
+      );
+    }
+
+    res.json({ messages: list.slice(-limit) });
+  } catch (err) {
+    console.error('Messages fetch error:', err);
+    res.status(500).json({ error: 'Mesajlar alınamadı.' });
   }
-
-  res.json({ messages: list.slice(-limit) });
 });
 
-app.post('/api/channels/:channelId/messages', requireAuth, (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const channel = db.channels.find((c) => c.id === req.params.channelId);
-  if (!channel || channel.type === 'voice') {
-    res.status(404).json({ error: 'Metin kanalı bulunamadı.' });
-    return;
-  }
-  if (!canAccessChannel(user.id, channel)) {
-    res.status(403).json({ error: 'Bu kanala mesaj gönderemezsiniz.' });
-    return;
-  }
-
-  const content = typeof req.body?.content === 'string' ? req.body.content.trim().slice(0, 2000) : '';
-  const rawAtt = req.body?.attachment as Partial<DbAttachment> | null | undefined;
-  let attachment: DbAttachment | null = null;
-
-  if (rawAtt && typeof rawAtt.url === 'string' && rawAtt.url.startsWith('/api/uploads/')) {
-    const filename = path.basename(rawAtt.url);
-    const resolved = path.resolve(UPLOADS_DIR, filename);
-    if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
-      attachment = {
-        id: typeof rawAtt.id === 'string' ? rawAtt.id : crypto.randomUUID(),
-        name: typeof rawAtt.name === 'string' ? rawAtt.name.slice(0, 120) : filename,
-        url: `/api/uploads/${filename}`,
-        mimeType: typeof rawAtt.mimeType === 'string' ? rawAtt.mimeType : 'application/octet-stream',
-        size: typeof rawAtt.size === 'number' ? rawAtt.size : 0,
-        isImage: Boolean(rawAtt.isImage),
-      };
+app.post('/api/channels/:channelId/messages', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const user = req.user!;
+    const channel = db.channels.find((c) => c.id === req.params.channelId);
+    if (!channel || channel.type === 'voice') {
+      res.status(404).json({ error: 'Metin kanalı bulunamadı.' });
+      return;
     }
-  }
-
-  if (!content && !attachment) {
-    res.status(400).json({ error: 'Mesaj veya dosya eki boş olamaz.' });
-    return;
-  }
-
-  let replyToId: string | null = null;
-  let replyPreview: { authorName: string; content: string } | null = null;
-  if (typeof req.body?.replyToId === 'string') {
-    const target = db.messages.find((m) => m.id === req.body.replyToId && m.channelId === channel.id);
-    if (target) {
-      replyToId = target.id;
-      replyPreview = {
-        authorName: target.authorName,
-        content: (target.content || target.attachment?.name || 'Dosya eki').slice(0, 100),
-      };
+    if (!canAccessChannel(user.id, channel)) {
+      res.status(403).json({ error: 'Bu kanala mesaj gönderemezsiniz.' });
+      return;
     }
-  }
 
-  const message: DbMessage = {
-    id: `msg-${crypto.randomUUID()}`,
-    channelId: channel.id,
-    authorId: user.id,
-    authorName: user.displayName,
-    authorColor: user.color,
-    content,
-    attachment,
-    replyToId,
-    replyPreview,
-    reactions: [],
-    editedAt: null,
-    createdAt: new Date().toISOString(),
-  };
+    const content = typeof req.body?.content === 'string' ? req.body.content.trim().slice(0, 2000) : '';
+    const rawAtt = req.body?.attachment as Partial<DbAttachment> | null | undefined;
+    let attachment: DbAttachment | null = null;
 
-  db.messages.push(message);
-  persistDb();
-
-  if (channel.type === 'dm' && channel.memberIds) {
-    for (const memberId of channel.memberIds) {
-      io.to(`user:${memberId}`).emit('message:new', { message, isDm: true });
+    if (rawAtt && typeof rawAtt.url === 'string' && rawAtt.url.startsWith('/api/uploads/')) {
+      const filename = path.basename(rawAtt.url);
+      const resolved = path.resolve(UPLOADS_DIR, filename);
+      if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
+        attachment = {
+          id: typeof rawAtt.id === 'string' ? rawAtt.id : crypto.randomUUID(),
+          name: typeof rawAtt.name === 'string' ? rawAtt.name.slice(0, 120) : filename,
+          url: `/api/uploads/${filename}`,
+          mimeType: typeof rawAtt.mimeType === 'string' ? rawAtt.mimeType : 'application/octet-stream',
+          size: typeof rawAtt.size === 'number' ? rawAtt.size : 0,
+          isImage: Boolean(rawAtt.isImage),
+        };
+      }
     }
-  } else if (channel.serverId) {
-    io.to(`server:${channel.serverId}`).emit('message:new', { message, isDm: false });
-  }
 
-  res.status(201).json({ message });
+    if (!content && !attachment) {
+      res.status(400).json({ error: 'Mesaj veya dosya eki boş olamaz.' });
+      return;
+    }
+
+    let replyToId: string | null = null;
+    let replyPreview: { authorName: string; content: string } | null = null;
+    if (typeof req.body?.replyToId === 'string') {
+      const target = db.messages.find((m) => m.id === req.body.replyToId && m.channelId === channel.id);
+      if (target) {
+        replyToId = target.id;
+        replyPreview = {
+          authorName: target.authorName,
+          content: (target.content || target.attachment?.name || 'Dosya eki').slice(0, 100),
+        };
+      }
+    }
+
+    const message: DbMessage = {
+      id: `msg-${crypto.randomUUID()}`,
+      channelId: channel.id,
+      authorId: user.id,
+      authorName: user.displayName,
+      authorColor: user.color,
+      content,
+      attachment,
+      replyToId,
+      replyPreview,
+      reactions: [],
+      editedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (supabase) {
+      await supabaseInsertMessage(message);
+    }
+
+    db.messages.push(message);
+    persistDb();
+
+    if (channel.type === 'dm' && channel.memberIds) {
+      for (const memberId of channel.memberIds) {
+        io.to(`user:${memberId}`).emit('message:new', { message, isDm: true });
+      }
+    } else if (channel.serverId) {
+      io.to(`server:${channel.serverId}`).emit('message:new', { message, isDm: false });
+    }
+
+    res.status(201).json({ message });
+  } catch (err) {
+    console.error('Message create error:', err);
+    res.status(500).json({ error: 'Mesaj gönderilemedi.' });
+  }
 });
 
-app.patch('/api/messages/:messageId', requireAuth, (req: AuthedRequest, res) => {
-  const message = db.messages.find((m) => m.id === req.params.messageId);
-  if (!message) {
-    res.status(404).json({ error: 'Mesaj bulunamadı.' });
-    return;
-  }
-  if (message.authorId !== req.user!.id) {
-    res.status(403).json({ error: 'Yalnızca kendi mesajlarınızı düzenleyebilirsiniz.' });
-    return;
-  }
-  const content = typeof req.body?.content === 'string' ? req.body.content.trim().slice(0, 2000) : '';
-  if (!content) {
-    res.status(400).json({ error: 'Mesaj içeriği boş olamaz.' });
-    return;
-  }
-  message.content = content;
-  message.editedAt = new Date().toISOString();
-  persistDb();
+app.patch('/api/messages/:messageId', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const message = db.messages.find((m) => m.id === req.params.messageId);
+    if (!message) {
+      res.status(404).json({ error: 'Mesaj bulunamadı.' });
+      return;
+    }
+    if (message.authorId !== req.user!.id) {
+      res.status(403).json({ error: 'Yalnızca kendi mesajlarınızı düzenleyebilirsiniz.' });
+      return;
+    }
+    const content = typeof req.body?.content === 'string' ? req.body.content.trim().slice(0, 2000) : '';
+    if (!content) {
+      res.status(400).json({ error: 'Mesaj içeriği boş olamaz.' });
+      return;
+    }
+    message.content = content;
+    message.editedAt = new Date().toISOString();
+    if (supabase) {
+      await supabaseUpdateMessage(message);
+    }
+    persistDb();
 
-  const channel = db.channels.find((c) => c.id === message.channelId);
-  if (channel?.type === 'dm' && channel.memberIds) {
-    for (const mid of channel.memberIds) io.to(`user:${mid}`).emit('message:updated', { message });
-  } else if (channel?.serverId) {
-    io.to(`server:${channel.serverId}`).emit('message:updated', { message });
-  }
+    const channel = db.channels.find((c) => c.id === message.channelId);
+    if (channel?.type === 'dm' && channel.memberIds) {
+      for (const mid of channel.memberIds) io.to(`user:${mid}`).emit('message:updated', { message });
+    } else if (channel?.serverId) {
+      io.to(`server:${channel.serverId}`).emit('message:updated', { message });
+    }
 
-  res.json({ message });
+    res.json({ message });
+  } catch (err) {
+    console.error('Message edit error:', err);
+    res.status(500).json({ error: 'Mesaj güncellenemedi.' });
+  }
 });
 
-app.delete('/api/messages/:messageId', requireAuth, (req: AuthedRequest, res) => {
-  const idx = db.messages.findIndex((m) => m.id === req.params.messageId);
-  if (idx === -1) {
-    res.status(404).json({ error: 'Mesaj bulunamadı.' });
-    return;
-  }
-  const message = db.messages[idx];
-  const channel = db.channels.find((c) => c.id === message.channelId);
-  const server = channel?.serverId ? db.servers.find((s) => s.id === channel.serverId) : null;
-  const isOwner = Boolean(server && server.ownerId === req.user!.id);
-
-  if (message.authorId !== req.user!.id && !isOwner) {
-    res.status(403).json({ error: 'Bu mesajı silme yetkiniz yok.' });
-    return;
-  }
-
-  db.messages.splice(idx, 1);
-  persistDb();
-
-  if (channel?.type === 'dm' && channel.memberIds) {
-    for (const mid of channel.memberIds) {
-      io.to(`user:${mid}`).emit('message:deleted', { channelId: message.channelId, messageId: message.id });
+app.delete('/api/messages/:messageId', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const idx = db.messages.findIndex((m) => m.id === req.params.messageId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Mesaj bulunamadı.' });
+      return;
     }
-  } else if (channel?.serverId) {
-    io.to(`server:${channel.serverId}`).emit('message:deleted', { channelId: message.channelId, messageId: message.id });
-  }
+    const message = db.messages[idx];
+    const channel = db.channels.find((c) => c.id === message.channelId);
+    const server = channel?.serverId ? db.servers.find((s) => s.id === channel.serverId) : null;
+    const isOwner = Boolean(server && server.ownerId === req.user!.id);
 
-  res.json({ ok: true });
+    if (message.authorId !== req.user!.id && !isOwner) {
+      res.status(403).json({ error: 'Bu mesajı silme yetkiniz yok.' });
+      return;
+    }
+
+    if (supabase) {
+      await supabaseDeleteMessage(message.id);
+    }
+
+    db.messages.splice(idx, 1);
+    persistDb();
+
+    if (channel?.type === 'dm' && channel.memberIds) {
+      for (const mid of channel.memberIds) {
+        io.to(`user:${mid}`).emit('message:deleted', { channelId: message.channelId, messageId: message.id });
+      }
+    } else if (channel?.serverId) {
+      io.to(`server:${channel.serverId}`).emit('message:deleted', { channelId: message.channelId, messageId: message.id });
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Message delete error:', err);
+    res.status(500).json({ error: 'Mesaj silinemedi.' });
+  }
 });
 
-app.post('/api/messages/:messageId/reactions', requireAuth, (req: AuthedRequest, res) => {
-  const userId = req.user!.id;
-  const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim().slice(0, 12) : '';
-  if (!emoji) {
-    res.status(400).json({ error: 'Geçersiz emoji.' });
-    return;
-  }
-  const message = db.messages.find((m) => m.id === req.params.messageId);
-  if (!message) {
-    res.status(404).json({ error: 'Mesaj bulunamadı.' });
-    return;
-  }
-  const channel = db.channels.find((c) => c.id === message.channelId);
-  if (!channel || !canAccessChannel(userId, channel)) {
-    res.status(403).json({ error: 'Bu mesaja tepki ekleyemezsiniz.' });
-    return;
-  }
-
-  let reaction = message.reactions.find((r) => r.emoji === emoji);
-  if (!reaction) {
-    reaction = { emoji, userIds: [userId] };
-    message.reactions.push(reaction);
-  } else if (reaction.userIds.includes(userId)) {
-    reaction.userIds = reaction.userIds.filter((id) => id !== userId);
-    if (reaction.userIds.length === 0) {
-      message.reactions = message.reactions.filter((r) => r.emoji !== emoji);
+app.post('/api/messages/:messageId/reactions', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const userId = req.user!.id;
+    const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim().slice(0, 12) : '';
+    if (!emoji) {
+      res.status(400).json({ error: 'Geçersiz emoji.' });
+      return;
     }
-  } else {
-    reaction.userIds.push(userId);
-  }
+    const message = db.messages.find((m) => m.id === req.params.messageId);
+    if (!message) {
+      res.status(404).json({ error: 'Mesaj bulunamadı.' });
+      return;
+    }
+    const channel = db.channels.find((c) => c.id === message.channelId);
+    if (!channel || !canAccessChannel(userId, channel)) {
+      res.status(403).json({ error: 'Bu mesaja tepki ekleyemezsiniz.' });
+      return;
+    }
 
-  persistDb();
+    let reaction = message.reactions.find((r) => r.emoji === emoji);
+    if (!reaction) {
+      reaction = { emoji, userIds: [userId] };
+      message.reactions.push(reaction);
+    } else if (reaction.userIds.includes(userId)) {
+      reaction.userIds = reaction.userIds.filter((id) => id !== userId);
+      if (reaction.userIds.length === 0) {
+        message.reactions = message.reactions.filter((r) => r.emoji !== emoji);
+      }
+    } else {
+      reaction.userIds.push(userId);
+    }
 
-  if (channel.type === 'dm' && channel.memberIds) {
-    for (const mid of channel.memberIds) {
-      io.to(`user:${mid}`).emit('message:reaction', {
+    if (supabase) {
+      await supabaseUpdateMessageReactions(message.id, message.reactions);
+    }
+
+    persistDb();
+
+    if (channel.type === 'dm' && channel.memberIds) {
+      for (const mid of channel.memberIds) {
+        io.to(`user:${mid}`).emit('message:reaction', {
+          channelId: message.channelId,
+          messageId: message.id,
+          reactions: message.reactions,
+        });
+      }
+    } else if (channel.serverId) {
+      io.to(`server:${channel.serverId}`).emit('message:reaction', {
         channelId: message.channelId,
         messageId: message.id,
         reactions: message.reactions,
       });
     }
-  } else if (channel.serverId) {
-    io.to(`server:${channel.serverId}`).emit('message:reaction', {
-      channelId: message.channelId,
-      messageId: message.id,
-      reactions: message.reactions,
-    });
-  }
 
-  res.json({ reactions: message.reactions });
+    res.json({ reactions: message.reactions });
+  } catch (err) {
+    console.error('Reaction error:', err);
+    res.status(500).json({ error: 'Tepki kaydedilemedi.' });
+  }
 });
 
 // Uploads
@@ -1483,6 +2050,12 @@ app.use('/api', (_req, res) => {
 
 // Guard same-origin on mutating non-API fallback is unnecessary; mount Vite or static dist
 async function start(): Promise<void> {
+  if (SUPABASE_CONFIGURED) {
+    await syncAllFromSupabase();
+  } else {
+    console.log('SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY tanımlı değil; yerel data/db.json depolaması kullanılıyor.');
+  }
+
   if (!IS_PROD) {
     const { createServer } = await import('vite');
     const vite = await createServer({

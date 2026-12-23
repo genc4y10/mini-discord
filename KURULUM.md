@@ -1,90 +1,89 @@
 # Mini Discord Kurulum ve Yayınlama Rehberi
 
-Bu proje hem **yerelde (bilgisayarınızda)** hem **Render.com** hem de **Docker / VPS (`docker-compose.prod.yml`)** üzerinde çalışacak şekilde hazırlanmıştır.
+Bu proje **yerelde**, **Render.com** üzerinde ve **Docker / VPS (`docker-compose.prod.yml`)** ortamında çalışacak şekilde hazırlanmıştır. Kullanıcılar, sunucular, metin/ses kanalları ve mesajlar **Supabase (PostgreSQL)** üzerinde kalıcı olarak saklanır.
 
 ## Hangi Veriyi Nereye Girmelisin?
 
-| Değişken | Ne işe yarar? | Zorunlu mu? | Örnek / Nasıl üretilir? |
+| Değişken | Ne işe yarar? | Zorunlu mu? | Örnek / Nereden alınır? |
 | --- | --- | --- | --- |
 | `PORT` | Sunucunun dinleyeceği port | Hayır (varsayılan `3000`) | Render otomatik atar; yerelde `3000` |
-| `NODE_ENV` | Çalışma modu | Üretimde evet | `production` |
-| `JWT_SECRET` | Oturum (giriş) tokenlarını imzalayan gizli anahtar | Üretimde **evet** | `openssl rand -hex 32` ile uzun rastgele metin üret |
+| `NODE_ENV` | Çalışma modu | Üretimde **evet** | `production` |
+| `JWT_SECRET` | Oturum (giriş) çerezlerini imzalayan gizli anahtar | Üretimde **evet** | `openssl rand -hex 32` ile uzun rastgele metin üret |
+| `SUPABASE_URL` | Supabase proje adresi | Kalıcı DB için **evet** | Supabase → *Project Settings → API → Project URL* |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase sunucu erişim anahtarı (`service_role`) | Kalıcı DB için **evet** | Supabase → *Project Settings → API → service_role* (gizli tutun!) |
+| `APP_URL` | Uygulamanın kendi URL adresi (CORS için) | Önerilir | `https://mini-discord-byvz.onrender.com` |
 | `DOMAIN` | Sadece Docker + Caddy kullanırken alan adınız | Sadece Docker/VPS için | `sohbet.alanadiniz.com` (`https://` yazmayın) |
 | `LIVEKIT_URL` | LiveKit ses sunucusu adresi | Hayır (yoksa dahili WebRTC P2P çalışır) | `wss://projeniz.livekit.cloud` |
-| `LIVEKIT_API_KEY` | LiveKit API anahtarı | Hayır (LiveKit kullanırsanız evet) | LiveKit panelinden alınır |
-| `LIVEKIT_API_SECRET` | LiveKit gizli anahtarı | Hayır (LiveKit kullanırsanız evet) | LiveKit panelinden alınır |
-| `APP_URL` | Uygulamanın kendi URL adresi (CORS için) | İsteğe bağlı | `https://mini-discord-gh5c.onrender.com` |
+| `LIVEKIT_API_KEY` | LiveKit API anahtarı | Hayır | LiveKit panelinden alınır |
+| `LIVEKIT_API_SECRET` | LiveKit gizli anahtarı | Hayır | LiveKit panelinden alınır |
+
+> **Güvenlik notu:** `SUPABASE_SERVICE_ROLE_KEY` yalnızca sunucu (`server.ts`) tarafında kullanılır. Asla `VITE_` önekiyle eklemeyin veya GitHub'a yüklemeyin.
 
 ---
 
-## 1. Yerelde (Bilgisayarınızda) Çalıştırma
+## 1. Supabase Veritabanı Kurulumu (Bir Kez Yapılır)
+
+1. [Supabase](https://supabase.com/) üzerinde bir proje oluşturun.
+2. Sol menüden **SQL Editor → New query** bölümünü açın.
+3. ZIP içindeki `supabase/schema.sql` dosyasının içeriğini kopyalayıp yapıştırın ve **Run** butonuna basın.
+   - `users`, `servers`, `channels` ve `messages` tabloları oluşturulur.
+   - Varsayılan **Genel Merkez** sunucusu (`MERKEZ1` davet kodu) ve kanalları otomatik eklenir.
+   - Row Level Security (RLS) otomatik açılır; böylece şifre özetleri dışarıdan okunamaz.
+4. **Project Settings → API** bölümünden şu iki değeri kopyalayın:
+   - `Project URL` → `SUPABASE_URL`
+   - `service_role` (secret) key → `SUPABASE_SERVICE_ROLE_KEY`
+
+---
+
+## 2. Yerelde (Bilgisayarınızda) Çalıştırma
 
 1. İndirdiğiniz `mini-discord.zip` dosyasını bir klasöre çıkartın.
-2. Terminalde klasörün içine girin ve bağımlılıkları kurun:
+2. `.env.example` dosyasının adını `.env` olarak kopyalayıp `JWT_SECRET`, `SUPABASE_URL` ve `SUPABASE_SERVICE_ROLE_KEY` değerlerini girin.
+   - *(Supabase değerlerini boş bırakırsanız uygulama yerelde geçici olarak `data/db.json` dosyasıyla da çalışır.)*
+3. Terminalde klasörün içine girip kurulum ve başlatma komutlarını çalıştırın:
    ```bash
    npm install
-   ```
-3. İsterseniz `.env.example` dosyasının adını `.env` olarak kopyalayıp kendi değerlerinizi doldurun (yerelde denemek için boş bıraksanız da sunucu çalışır).
-4. Geliştirme sunucusunu başlatın:
-   ```bash
    npm run dev
    ```
-5. Tarayıcıda `http://localhost:3000` adresini açın.
-   - Sağlık kontrolü: `http://localhost:3000/api/health`
-   - Varsayılan sunucu davet kodu: `MERKEZ1`
-
-*(Not: İlk kayıtta veriler otomatik olarak oluşturulan `data/db.json` dosyasına, yüklenen dosyalar `uploads/` klasörüne kaydedilir.)*
+4. Tarayıcıda `http://localhost:3000` adresini açın.
 
 ---
 
-## 2. Render.com'a Yükleme
+## 3. Render.com'a Yükleme
 
 1. Tüm dosyaları GitHub reponuza push edin:
    ```bash
    git add .
-   git commit -m "Mini Discord tum dosyalar"
+   git commit -m "Supabase, ekran paylasimi ve giris sayfasi guncellemesi"
    git push
    ```
-2. Render panelinde servis ayarlarınızı şu şekilde güncelleyin:
+2. Render panelinde **Environment** sekmesine şu değişkenleri ekleyin:
+   - `NODE_ENV` = `production`
+   - `JWT_SECRET` = uzun ve rastgele sabit bir anahtar
+   - `SUPABASE_URL` = Supabase Project URL
+   - `SUPABASE_SERVICE_ROLE_KEY` = Supabase `service_role` gizli anahtarı
+   - `APP_URL` = `https://mini-discord-byvz.onrender.com` *(kendi Render adresiniz)*
+3. Render servis ayarları:
    - **Build Command:** `npm run build`
    - **Start Command:** `npm start`
    - **Health Check Path:** `/api/health`
-3. **Environment** sekmesine şu değerleri ekleyin:
-   - `NODE_ENV` = `production`
-   - `JWT_SECRET` = uzun ve rastgele bir anahtar
-   - `APP_URL` = `https://mini-discord-gh5c.onrender.com` *(kendi Render adresiniz)*
-   - *(İsteğe bağlı sesli kanal için)* `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`
 
-> Render ücretsiz planda UDP `50000-50099` portlarını açmadığı için `docker-compose.prod.yml` ve `livekit.yaml` yerine uygulama içi WebRTC sesli oda veya **LiveKit Cloud** kullanın.
-> Kalıcı veri için Render Disk ekleyip `/app/data` ve `/app/uploads` dizinlerine bağlayabilirsiniz.
+*(Sunucu yeniden başlasa veya uyusa bile kullanıcılar, sunucular, metin/ses kanalları ve mesajlar Supabase'de korunduğu için sıfırlanmaz. Sabit `JWT_SECRET` tanımlandığı sürece giriş oturumları da korunur.)*
 
 ---
 
-## 3. Docker / VPS Üzerinde Çalıştırma (Caddy + LiveKit + App)
+## 4. Ekran Paylaşımı Hakkında
 
-1. Proje kök dizininde `.env` dosyası oluşturun ve doldurun:
-   ```env
-   DOMAIN=sohbet.alanadiniz.com
-   JWT_SECRET=uzun_rastgele_bir_anahtar
-   LIVEKIT_API_KEY=livekit_api_anahtariniz
-   LIVEKIT_API_SECRET=livekit_gizli_anahtariniz
-   ```
-2. Alan adınızın DNS **A** kaydını sunucu IP adresinize yönlendirin.
-3. Güvenlik duvarında `80/tcp`, `443/tcp`, `443/udp`, `7881/tcp` ve `50000-50099/udp` portlarını açın.
-4. Başlatın:
-   ```bash
-   docker compose -f docker-compose.prod.yml up -d --build
-   ```
+- Bir sesli kanala katıldıktan sonra alt veya orta kontrol çubuğundaki **Ekran paylaş** düğmesine basarak tüm ekranınızı, bir pencereyi veya tarayıcı sekmesini paylaşabilirsiniz.
+- Ekran paylaşımı masaüstü tarayıcılarda (Chrome, Edge, Firefox, Safari) ve HTTPS (Render/production) veya `localhost` üzerinde çalışır.
 
 ---
 
 ## Proje Dosya Yapısı
 
-- `server.ts` — Express + Socket.io backend, kimlik doğrulama, dosya yükleme, WebRTC sinyalleşme ve LiveKit token endpoint'i
+- `supabase/schema.sql` — Supabase SQL Editor'de çalıştırılacak tablo ve RLS kurulum dosyası
+- `server.ts` — Express + Socket.io backend, Supabase kalıcı veri katmanı, kimlik doğrulama, WebRTC ses ve ekran paylaşım sinyalleşmesi
 - `src/` — React + Tailwind CSS arayüz bileşenleri
 - `package.json` — Bağımlılıklar ve `dev` / `build` / `start` komutları
-- `Dockerfile` — Üretim imajı
-- `Caddyfile` — Otomatik HTTPS ve reverse proxy
-- `docker-compose.prod.yml` — Caddy, LiveKit ve uygulama servisleri
-- `livekit.yaml` — Self-hosted LiveKit yapılandırması
-- `.env.example` — Girilecek ortam değişkenleri şablonu
+- `Dockerfile` / `Caddyfile` / `docker-compose.prod.yml` / `livekit.yaml` — Docker ve VPS kurulum dosyaları
+- `.env.example` — Ortam değişkenleri şablonu

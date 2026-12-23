@@ -77,6 +77,7 @@ export interface VoiceParticipant {
   color: string;
   muted: boolean;
   deafened: boolean;
+  screenSharing?: boolean;
 }
 
 export interface HealthInfo {

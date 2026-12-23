@@ -8,23 +8,19 @@ interface AuthScreenProps {
 }
 
 export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('register');
+  const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [downloading, setDownloading] = useState<'zip' | 'targz' | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
 
-  async function handleDownload(format: 'zip' | 'targz') {
+  async function handleDownloadZip() {
     setDownloadError('');
-    setDownloading(format);
-    const fileName = format === 'targz' ? 'mini-discord.tar.gz' : 'mini-discord.zip';
-    const urls =
-      format === 'targz'
-        ? ['/api/download-project?format=targz', '/mini-discord.tar.gz']
-        : ['/api/download-project?format=zip', '/mini-discord.zip'];
+    setDownloading(true);
+    const urls = ['/api/download-project', '/mini-discord.zip'];
 
     try {
       let validBlob: Blob | null = null;
@@ -34,19 +30,18 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         const buf = await res.arrayBuffer();
         const bytes = new Uint8Array(buf);
         const isZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
-        const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
-        if ((format === 'zip' && isZip) || (format === 'targz' && isGzip)) {
-          validBlob = new Blob([buf], { type: format === 'zip' ? 'application/zip' : 'application/gzip' });
+        if (isZip) {
+          validBlob = new Blob([buf], { type: 'application/zip' });
           break;
         }
       }
       if (!validBlob) {
-        throw new Error('Geçerli arşiv dosyası alınamadı. Lütfen sayfayı yenileyip tekrar deneyin.');
+        throw new Error('Geçerli ZIP dosyası alınamadı. Lütfen sayfayı yenileyip tekrar deneyin.');
       }
       const objectUrl = URL.createObjectURL(validBlob);
       const a = document.createElement('a');
       a.href = objectUrl;
-      a.download = fileName;
+      a.download = 'mini-discord.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -54,7 +49,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : 'İndirme sırasında hata oluştu.');
     } finally {
-      setDownloading(null);
+      setDownloading(false);
     }
   }
 
@@ -108,35 +103,27 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             </div>
             <div className="flex items-center gap-3">
               <Mic className="w-4 h-4 text-[#6F86FF] shrink-0" />
-              <span>WebRTC ve LiveKit uyumlu sesli odalar</span>
+              <span>Sesli odalar ve anlık ekran paylaşımı</span>
             </div>
             <div className="flex items-center gap-3">
               <ShieldCheck className="w-4 h-4 text-[#6F86FF] shrink-0" />
-              <span>Şifrelenmiş parola ve oturum doğrulaması</span>
+              <span>Şifrelenmiş parola ve kalıcı oturum doğrulaması</span>
             </div>
 
             <div className="pt-4 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={downloading !== null}
-                  onClick={() => void handleDownload('zip')}
+                  disabled={downloading}
+                  onClick={() => void handleDownloadZip()}
                   className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#E6E9F0] bg-[#1E222B] hover:bg-[#272D3A] disabled:opacity-60 border border-[#2B313E] rounded-lg transition-colors whitespace-nowrap"
                 >
-                  {downloading === 'zip' ? (
+                  {downloading ? (
                     <Loader2 className="w-3.5 h-3.5 text-[#6F86FF] animate-spin" />
                   ) : (
                     <Download className="w-3.5 h-3.5 text-[#6F86FF]" />
                   )}
-                  <span>{downloading === 'zip' ? 'Hazırlanıyor...' : 'Projeyi ZIP indir'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={downloading !== null}
-                  onClick={() => void handleDownload('targz')}
-                  className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-[#9AA4B8] hover:text-white bg-transparent hover:bg-[#1E222B] disabled:opacity-60 border border-[#2B313E] rounded-lg transition-colors whitespace-nowrap"
-                >
-                  <span>{downloading === 'targz' ? 'Hazırlanıyor...' : 'TAR.GZ indir'}</span>
+                  <span>{downloading ? 'Hazırlanıyor...' : 'Projeyi ZIP indir'}</span>
                 </button>
               </div>
               {downloadError && (
@@ -158,20 +145,6 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             <button
               type="button"
               onClick={() => {
-                setMode('register');
-                setError('');
-              }}
-              className={`flex-1 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
-                mode === 'register'
-                  ? 'bg-[#252A35] text-white'
-                  : 'text-[#9AA4B8] hover:text-white'
-              }`}
-            >
-              Hesap oluştur
-            </button>
-            <button
-              type="button"
-              onClick={() => {
                 setMode('login');
                 setError('');
               }}
@@ -182,6 +155,20 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
               }`}
             >
               Giriş yap
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('register');
+                setError('');
+              }}
+              className={`flex-1 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+                mode === 'register'
+                  ? 'bg-[#252A35] text-white'
+                  : 'text-[#9AA4B8] hover:text-white'
+              }`}
+            >
+              Hesap oluştur
             </button>
           </div>
 
