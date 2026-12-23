@@ -16,6 +16,7 @@ Bu proje **yerelde**, **Render.com** üzerinde ve **Docker / VPS (`docker-compos
 | `LIVEKIT_URL` | LiveKit ses sunucusu adresi | Hayır (yoksa dahili WebRTC P2P çalışır) | `wss://projeniz.livekit.cloud` |
 | `LIVEKIT_API_KEY` | LiveKit API anahtarı | Hayır | LiveKit panelinden alınır |
 | `LIVEKIT_API_SECRET` | LiveKit gizli anahtarı | Hayır | LiveKit panelinden alınır |
+| `DESKTOP_EXE_URL` | Windows `.exe` kurulum dosyasının HTTPS adresi | Hayır (exe indirmeyi açmak için gerekir) | GitHub Releases veya Supabase Storage bağlantısı |
 
 > **Güvenlik notu:** `SUPABASE_SERVICE_ROLE_KEY` yalnızca sunucu (`server.ts`) tarafında kullanılır. Asla `VITE_` önekiyle eklemeyin veya GitHub'a yüklemeyin.
 
@@ -79,11 +80,45 @@ Bu proje **yerelde**, **Render.com** üzerinde ve **Docker / VPS (`docker-compos
 
 ---
 
+## 5. Masaüstü Uygulaması (.exe) Oluşturma ve Yayınlama
+
+Kullanıcılarınıza masaüstü uygulama deneyimini **iki gerçek yolla** sunabilirsiniz:
+
+### Yöntem A — Tarayıcıdan Anında Yükleme (PWA, ek kurulum gerektirmez)
+- Giriş ekranındaki **Uygulamayı yükle** düğmesi Windows, macOS, Android ve iOS'ta Mini Discord'u tarayıcı penceresinden bağımsız, masaüstü/ana ekran simgeli gerçek bir uygulama olarak yükler.
+
+### Yöntem B — Gerçek Windows Kurulum Dosyası (`Mini-Discord-Setup.exe`)
+Bu proje içinde gerçek bir Electron + `electron-builder` NSIS masaüstü paketleyici hazırdır (`desktop/` klasörü).
+
+1. **Sunucu adresini kontrol edin:** `desktop/build-config.json` içindeki `serverUrl` değerini kendi canlı adresinize göre düzenleyin (varsayılan: `https://mini-discord-byvz.onrender.com`).
+2. **`.exe` dosyasını üretin:**
+   - **GitHub Actions ile (Windows bilgisayar gerekmez):** Depoyu GitHub'a gönderdikten sonra **Actions → Build Windows Desktop App (.exe) → Run workflow** adımını çalıştırın veya `desktop-v1.0.0` şeklinde bir etiket (tag) push edin. Derlenen `Mini-Discord-Setup.exe` dosyası Artifacts veya GitHub Releases altında hazır olur.
+   - **Windows bilgisayarda yerelde:**
+     ```bash
+     cd desktop
+     npm install
+     npm run dist
+     ```
+     Çıktı dosyası: `desktop/dist/Mini-Discord-Setup.exe`
+3. **İndirme bağlantısını giriş ekranına bağlayın (en sağlıklı yöntem):**
+   - `Mini-Discord-Setup.exe` dosyasını **GitHub Releases**'e veya **Supabase Storage** (public bucket) içine yükleyin *(veritabanı tablolarına büyük ikili dosya kaydetmek yerine Storage / Release bağlantısı kullanmanız önerilir)*.
+   - Render panelinde **Environment** sekmesine şu değişkeni ekleyin:
+     ```
+     DESKTOP_EXE_URL=https://.../Mini-Discord-Setup.exe
+     ```
+   - *(Alternatif olarak dosyayı doğrudan sunucu içinde `desktop-release/Mini-Discord-Setup.exe` veya `public/downloads/Mini-Discord-Setup.exe` konumuna koyarsanız da `/api/download-desktop` otomatik olarak sunar.)*
+   - Bu ayardan sonra giriş ekranındaki **Windows (.exe) indir** düğmesi kullanıcıları doğrudan gerçek kurulum dosyasına ulaştırır.
+
+---
+
 ## Proje Dosya Yapısı
 
+- `desktop/` — Windows `.exe` masaüstü uygulaması (Electron + NSIS `electron-builder`, sistem tepsisi ve ekran paylaşımı desteği)
+- `.github/workflows/build-windows.yml` — Windows üzerinde otomatik `.exe` üreten GitHub Actions iş akışı
 - `supabase/schema.sql` — Supabase SQL Editor'de çalıştırılacak tablo ve RLS kurulum dosyası
-- `server.ts` — Express + Socket.io backend, Supabase kalıcı veri katmanı, kimlik doğrulama, WebRTC ses ve ekran paylaşım sinyalleşmesi
+- `server.ts` — Express + Socket.io backend, Supabase kalıcı veri katmanı, kimlik doğrulama, masaüstü indirme (`/api/download-desktop`), WebRTC ses ve ekran paylaşım sinyalleşmesi
 - `src/` — React + Tailwind CSS arayüz bileşenleri
+- `public/` — PWA ve masaüstü uygulama simgeleri (`icon.svg`, `pwa-*.png`, `apple-touch-icon.png`)
 - `package.json` — Bağımlılıklar ve `dev` / `build` / `start` komutları
 - `Dockerfile` / `Caddyfile` / `docker-compose.prod.yml` / `livekit.yaml` — Docker ve VPS kurulum dosyaları
 - `.env.example` — Ortam değişkenleri şablonu

@@ -85,4 +85,5 @@ export interface HealthInfo {
   status: string;
   livekitConfigured: boolean;
   livekitUrl: string | null;
+  desktopExeAvailable?: boolean;
 }

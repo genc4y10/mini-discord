@@ -1,0 +1,48 @@
+{
+  "name": "mini-discord-desktop",
+  "version": "1.0.0",
+  "description": "Mini Discord masaustu uygulamasi (Windows .exe)",
+  "main": "main.js",
+  "author": "Mini Discord",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.minidiscord.desktop",
+    "productName": "Mini Discord",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "build-config.json",
+      "icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Mini Discord",
+      "artifactName": "Mini-Discord-Setup.exe"
+    }
+  }
+}

@@ -1125,6 +1125,7 @@ export default function App() {
   if (!token || !user) {
     return (
       <AuthScreen
+        desktopExeAvailable={Boolean(health?.desktopExeAvailable)}
         onAuthenticated={(newToken, loggedInUser) => {
           setToken(newToken);
           setUser(loggedInUser);

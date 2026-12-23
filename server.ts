@@ -1221,6 +1221,52 @@ io.on('connection', (socket) => {
 // REST API Routes
 // ---------------------------------------------------------------------------
 
+function getValidatedDesktopExeUrl(): string | null {
+  const raw = (process.env.DESKTOP_EXE_URL || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') return parsed.toString();
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function findLocalDesktopExe(): string | null {
+  const fileName = 'Mini-Discord-Setup.exe';
+  const candidates = [
+    path.resolve(process.cwd(), 'desktop-release', fileName),
+    path.resolve(process.cwd(), 'public', 'downloads', fileName),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size < 100 * 1024) continue;
+      const fd = fs.openSync(filePath, 'r');
+      const header = Buffer.alloc(2);
+      try {
+        fs.readSync(fd, header, 0, 2, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (header[0] === 0x4d && header[1] === 0x5a) {
+        return filePath;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
@@ -1228,6 +1274,42 @@ app.get('/api/health', (_req, res) => {
     livekitConfigured: LIVEKIT_CONFIGURED,
     livekitUrl: LIVEKIT_CONFIGURED ? LIVEKIT_URL : null,
     database: SUPABASE_CONFIGURED ? (supabaseReady ? 'supabase' : 'supabase-pending') : 'local',
+    desktopExeAvailable: Boolean(getValidatedDesktopExeUrl() || findLocalDesktopExe()),
+  });
+});
+
+app.get('/api/download-desktop', (_req, res) => {
+  const externalUrl = getValidatedDesktopExeUrl();
+  if (externalUrl) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.redirect(302, externalUrl);
+    return;
+  }
+
+  const localPath = findLocalDesktopExe();
+  if (localPath) {
+    const stat = fs.statSync(localPath);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', 'attachment; filename="Mini-Discord-Setup.exe"');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    const stream = fs.createReadStream(localPath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Masaüstü kurulum dosyası okunamadı.' });
+      } else {
+        res.end();
+      }
+    });
+    stream.pipe(res);
+    return;
+  }
+
+  res.status(404).json({
+    error:
+      'Windows kurulum dosyası (.exe) henüz yayınlanmamış. GitHub Actions ile veya masaüstü klasöründen derleyip DESKTOP_EXE_URL değişkenini ayarlayabilirsiniz.',
   });
 });
 
@@ -2104,11 +2186,40 @@ async function start(): Promise<void> {
   }
 
   if (!IS_PROD) {
+    const enableHmr = process.env.ENABLE_HMR === 'true';
     const { createServer } = await import('vite');
     const vite = await createServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: enableHmr ? { server: httpServer } : false,
+        ws: enableHmr ? { server: httpServer, path: '/__vite_hmr' } : false,
+      },
       appType: 'spa',
     });
+
+    if (!enableHmr) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const result = await vite.transformRequest('/@vite/client');
+          if (!result) {
+            next();
+            return;
+          }
+          const patchedCode = result.code
+            .replace('await wsTransport.connect(handlers);', 'return;')
+            .replace(
+              'ws.send(JSON.stringify(data));',
+              'if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));'
+            );
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(patchedCode);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
+
     app.use(vite.middlewares);
   } else {
     if (fs.existsSync(DIST_DIR)) {

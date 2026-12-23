@@ -1,13 +1,26 @@
 import { useState, type FormEvent } from 'react';
-import { MessageSquare, ArrowRight, Loader2, Hash, Mic, ShieldCheck, Download } from 'lucide-react';
+import {
+  MessageSquare,
+  ArrowRight,
+  Loader2,
+  Hash,
+  Mic,
+  ShieldCheck,
+  Download,
+  MonitorDown,
+  Smartphone,
+  X,
+} from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { UserProfile } from '../types';
 
 interface AuthScreenProps {
   onAuthenticated: (token: string, user: UserProfile) => void;
+  desktopExeAvailable?: boolean;
 }
 
-export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({ onAuthenticated, desktopExeAvailable = false }: AuthScreenProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -16,6 +29,16 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   const [submitting, setSubmitting] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
+  const [guideModal, setGuideModal] = useState<'pwa' | 'exe' | null>(null);
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+
+  async function handleInstallPwa() {
+    if (isInstallable) {
+      await install();
+      return;
+    }
+    setGuideModal('pwa');
+  }
 
   async function handleDownloadZip() {
     setDownloadError('');
@@ -110,13 +133,44 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
               <span>Şifrelenmiş parola ve kalıcı oturum doğrulaması</span>
             </div>
 
-            <div className="pt-4 space-y-2">
+            <div className="pt-5 mt-2 border-t border-[#232834] space-y-2.5">
+              <p className="text-xs font-medium text-[#8C96AA]">Masaüstü Uygulaması</p>
               <div className="flex flex-wrap items-center gap-2">
+                {!isInstalled && (
+                  <button
+                    type="button"
+                    onClick={() => void handleInstallPwa()}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-[#4F6BF6] hover:bg-[#425CE0] rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>Uygulamayı yükle</span>
+                  </button>
+                )}
+
+                {desktopExeAvailable ? (
+                  <a
+                    href="/api/download-desktop"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#E6E9F0] bg-[#1E222B] hover:bg-[#272D3A] border border-[#2B313E] rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <MonitorDown className="w-3.5 h-3.5 text-[#6F86FF]" />
+                    <span>Windows (.exe) indir</span>
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setGuideModal('exe')}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#E6E9F0] bg-[#1E222B] hover:bg-[#272D3A] border border-[#2B313E] rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <MonitorDown className="w-3.5 h-3.5 text-[#6F86FF]" />
+                    <span>Windows (.exe) indir</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   disabled={downloading}
                   onClick={() => void handleDownloadZip()}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#E6E9F0] bg-[#1E222B] hover:bg-[#272D3A] disabled:opacity-60 border border-[#2B313E] rounded-lg transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#B7C0D1] hover:text-white bg-transparent hover:bg-[#1E222B] disabled:opacity-60 border border-[#2B313E] rounded-lg transition-colors whitespace-nowrap"
                 >
                   {downloading ? (
                     <Loader2 className="w-3.5 h-3.5 text-[#6F86FF] animate-spin" />
@@ -256,6 +310,74 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
           </form>
         </div>
       </div>
+
+      {guideModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
+          onClick={() => setGuideModal(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="desktop-guide-title"
+            className="w-full max-w-md bg-[#171A21] border border-[#2B313E] rounded-2xl p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h3 id="desktop-guide-title" className="text-base font-semibold text-white">
+                {guideModal === 'pwa' ? 'Uygulamayı Cihaza Yükle' : 'Windows (.exe) Kurulum Dosyası'}
+              </h3>
+              <button
+                type="button"
+                aria-label="Kapat"
+                onClick={() => setGuideModal(null)}
+                className="p-1.5 text-[#9AA4B8] hover:text-white rounded-lg hover:bg-[#232834] transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {guideModal === 'pwa' ? (
+              isIOS ? (
+                <ol className="text-sm text-[#B7C0D1] space-y-2 list-decimal list-inside leading-relaxed">
+                  <li>Safari alt çubuğundaki <strong className="text-white">Paylaş</strong> simgesine dokunun.</li>
+                  <li><strong className="text-white">Ana Ekrana Ekle</strong> seçeneğini seçin.</li>
+                  <li>Sağ üstten <strong className="text-white">Ekle</strong> ile tamamlayın.</li>
+                </ol>
+              ) : (
+                <ol className="text-sm text-[#B7C0D1] space-y-2 list-decimal list-inside leading-relaxed">
+                  <li>Chrome veya Edge adres çubuğunun sağındaki <strong className="text-white">Uygulamayı yükle</strong> simgesine tıklayın.</li>
+                  <li>Görünmüyorsa tarayıcı menüsünden <strong className="text-white">Kaydet ve paylaş → Mini Discord&apos;u yükle</strong> yolunu seçin.</li>
+                </ol>
+              )
+            ) : (
+              <div className="space-y-3 text-sm text-[#B7C0D1] leading-relaxed">
+                <p>
+                  Gerçek <code className="px-1.5 py-0.5 rounded bg-[#111318] text-[#E6E9F0] text-xs">Mini-Discord-Setup.exe</code> kurulum dosyası henüz sunucuya bağlanmamış.
+                </p>
+                <ol className="space-y-2 list-decimal list-inside">
+                  <li>ZIP içindeki <code className="px-1.5 py-0.5 rounded bg-[#111318] text-[#E6E9F0] text-xs">desktop/</code> klasöründe Windows&apos;ta <code className="px-1.5 py-0.5 rounded bg-[#111318] text-[#E6E9F0] text-xs">npm install &amp;&amp; npm run dist</code> çalıştırın (veya GitHub Actions iş akışını başlatın).</li>
+                  <li>Oluşan <strong className="text-white">.exe</strong> dosyasını GitHub Releases veya Supabase Storage&apos;a yükleyin.</li>
+                  <li>Render ortam değişkenlerine <code className="px-1.5 py-0.5 rounded bg-[#111318] text-[#E6E9F0] text-xs">DESKTOP_EXE_URL</code> adresini ekleyin.</li>
+                </ol>
+                <p className="text-xs text-[#8C96AA]">
+                  Bu arada <strong className="text-[#E6E9F0]">Uygulamayı yükle</strong> düğmesiyle hemen masaüstü uygulaması olarak kurabilirsiniz.
+                </p>
+              </div>
+            )}
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setGuideModal(null)}
+                className="px-4 py-2 text-xs font-medium text-white bg-[#4F6BF6] hover:bg-[#425CE0] rounded-lg transition-colors"
+              >
+                Tamam
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
