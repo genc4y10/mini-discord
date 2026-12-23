@@ -952,6 +952,8 @@ app.use((_req, res, next) => {
 const httpServer = http.createServer(app);
 
 const io = new SocketIOServer(httpServer, {
+  pingInterval: 25000,
+  pingTimeout: 60000,
   cors: {
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
@@ -987,6 +989,7 @@ interface VoiceMemberState {
   muted: boolean;
   deafened: boolean;
   screenSharing: boolean;
+  reconnecting?: boolean;
 }
 
 const onlineUsers = new Map<string, Set<string>>(); // userId -> socketIds
@@ -1010,19 +1013,53 @@ function broadcastPresence(): void {
   io.emit('presence:update', { onlineUserIds: getOnlineUserIds() });
 }
 
-function removeSocketFromVoice(socket: Socket): void {
+function removeUserStaleEntriesFromAllRooms(userId: string, keepSocketId?: string): void {
   for (const [channelId, members] of voiceRooms.entries()) {
-    if (members.has(socket.id)) {
-      members.delete(socket.id);
-      socket.leave(`voice:${channelId}`);
+    let changed = false;
+    for (const [sid, state] of Array.from(members.entries())) {
+      if (state.userId === userId && sid !== keepSocketId) {
+        members.delete(sid);
+        changed = true;
+        io.to(`voice:${channelId}`).emit('voice:peer-left', { socketId: sid });
+      }
+    }
+    if (changed) {
       if (members.size === 0) {
         voiceRooms.delete(channelId);
       }
       io.emit('voice:update', {
         channelId,
-        participants: members ? Array.from(members.values()) : [],
+        participants: Array.from(members.values()),
+      });
+    }
+  }
+}
+
+function removeSocketFromVoice(socket: Socket, immediate = true): void {
+  for (const [channelId, members] of voiceRooms.entries()) {
+    const state = members.get(socket.id);
+    if (!state) continue;
+
+    socket.leave(`voice:${channelId}`);
+
+    if (immediate) {
+      members.delete(socket.id);
+      if (members.size === 0) {
+        voiceRooms.delete(channelId);
+      }
+      io.emit('voice:update', {
+        channelId,
+        participants: Array.from(members.values()),
       });
       socket.to(`voice:${channelId}`).emit('voice:peer-left', { socketId: socket.id });
+    } else {
+      // Never remove a user on unexpected socket drop (e.g., locked phone screen or background tab).
+      // Also do NOT emit voice:peer-left so ongoing WebRTC P2P audio stays alive uninterrupted.
+      state.reconnecting = true;
+      io.emit('voice:update', {
+        channelId,
+        participants: Array.from(members.values()),
+      });
     }
   }
 }
@@ -1106,13 +1143,14 @@ io.on('connection', (socket) => {
   });
 
   // Built-in WebRTC voice room signaling (works without external LiveKit server)
-  socket.on('voice:join', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown }) => {
+  socket.on('voice:join', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown; screenSharing?: unknown }) => {
     const channelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
     const channel = db.channels.find((c) => c.id === channelId && c.type === 'voice');
     const currentUser = db.users.find((u) => u.id === userId);
     if (!channel || !currentUser || !canAccessChannel(userId, channel)) return;
 
-    removeSocketFromVoice(socket);
+    removeSocketFromVoice(socket, true);
+    removeUserStaleEntriesFromAllRooms(userId, socket.id);
 
     let room = voiceRooms.get(channelId);
     if (!room) {
@@ -1120,7 +1158,7 @@ io.on('connection', (socket) => {
       voiceRooms.set(channelId, room);
     }
 
-    const existingPeers = Array.from(room.values());
+    const existingPeers = Array.from(room.values()).filter((p) => !p.reconnecting && p.socketId !== socket.id);
     const memberState: VoiceMemberState = {
       socketId: socket.id,
       userId,
@@ -1128,7 +1166,8 @@ io.on('connection', (socket) => {
       color: currentUser.color,
       muted: Boolean(payload?.muted),
       deafened: Boolean(payload?.deafened),
-      screenSharing: false,
+      screenSharing: Boolean(payload?.screenSharing),
+      reconnecting: false,
     };
     room.set(socket.id, memberState);
     socket.join(`voice:${channelId}`);
@@ -1138,7 +1177,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('voice:leave', () => {
-    removeSocketFromVoice(socket);
+    removeSocketFromVoice(socket, true);
   });
 
   socket.on('voice:state', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown; screenSharing?: unknown }) => {
@@ -1149,6 +1188,7 @@ io.on('connection', (socket) => {
     if (typeof payload?.muted === 'boolean') state.muted = payload.muted;
     if (typeof payload?.deafened === 'boolean') state.deafened = payload.deafened;
     if (typeof payload?.screenSharing === 'boolean') state.screenSharing = payload.screenSharing;
+    state.reconnecting = false;
     io.emit('voice:update', { channelId, participants: Array.from(room.values()) });
   });
 
@@ -1165,7 +1205,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
-    removeSocketFromVoice(socket);
+    removeSocketFromVoice(socket, false);
     const userSockets = onlineUsers.get(userId);
     if (userSockets) {
       userSockets.delete(socket.id);
@@ -1314,7 +1354,14 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-app.post('/api/auth/logout', (req, res) => {
+app.post('/api/auth/logout', async (req, res) => {
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  const cookieToken = !bearerToken ? parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] : undefined;
+  const user = await authenticateTokenAsync(bearerToken ?? cookieToken).catch(() => null);
+  if (user) {
+    removeUserStaleEntriesFromAllRooms(user.id);
+  }
   clearSessionCookie(req, res);
   res.json({ ok: true });
 });

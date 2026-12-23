@@ -84,8 +84,16 @@ export default function App() {
   const screenSendersRef = useRef<Map<string, RTCRtpSender[]>>(new Map());
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const mutedRef = useRef(false);
   const deafenedRef = useRef(false);
   const activeVoiceChannelIdRef = useRef<string | null>(null);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const keepAliveOscRef = useRef<OscillatorNode | null>(null);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
 
   useEffect(() => {
     deafenedRef.current = deafened;
@@ -97,6 +105,87 @@ export default function App() {
   useEffect(() => {
     activeVoiceChannelIdRef.current = activeVoiceChannelId;
   }, [activeVoiceChannelId]);
+
+  const acquireWakeLock = useCallback(async () => {
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void>; addEventListener?: (t: string, cb: () => void) => void }> };
+      };
+      if (!nav.wakeLock || wakeLockRef.current || document.visibilityState !== 'visible') return;
+      const sentinel = await nav.wakeLock.request('screen');
+      wakeLockRef.current = sentinel;
+      sentinel.addEventListener?.('release', () => {
+        if (wakeLockRef.current === sentinel) wakeLockRef.current = null;
+      });
+    } catch {
+      // Wake Lock may be unsupported or blocked by battery saver; safe to ignore
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(() => {
+    const sentinel = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (sentinel) {
+      void sentinel.release().catch(() => undefined);
+    }
+  }, []);
+
+  const startBackgroundAudioKeepAlive = useCallback(() => {
+    // 1. iOS Safari 16.4+ Audio Session API: mark tab as two-way call so mic+speaker continue when locked
+    try {
+      const nav = navigator as Navigator & { audioSession?: { type: string } };
+      if (nav.audioSession) {
+        nav.audioSession.type = 'play-and-record';
+      }
+    } catch {
+      // Unsupported browser; ignore
+    }
+
+    // 2. Keep an active silent AudioContext unlocked by user gesture so mobile OS keeps the audio thread running
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        gain.gain.value = 0.00001; // practically silent, prevents aggressive tab suspension
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        audioCtxRef.current = ctx;
+        keepAliveOscRef.current = osc;
+      } else if (audioCtxRef.current.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => undefined);
+      }
+    } catch {
+      // Safe fallback if Web Audio API is blocked
+    }
+  }, []);
+
+  const stopBackgroundAudioKeepAlive = useCallback(() => {
+    try {
+      const nav = navigator as Navigator & { audioSession?: { type: string } };
+      if (nav.audioSession) {
+        nav.audioSession.type = 'auto';
+      }
+    } catch {
+      // Unsupported browser; ignore
+    }
+    try {
+      keepAliveOscRef.current?.stop();
+      keepAliveOscRef.current?.disconnect();
+    } catch {
+      // Already stopped
+    }
+    keepAliveOscRef.current = null;
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => undefined);
+      audioCtxRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     apiFetch<HealthInfo>('/api/health')
@@ -237,6 +326,22 @@ export default function App() {
         void audio.play().catch(() => undefined);
       };
 
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' && socketRef.current?.connected) {
+          void pc
+            .createOffer({ iceRestart: true })
+            .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+            .then((offer) => {
+              socketRef.current?.emit('voice:signal', {
+                channelId,
+                targetSocketId,
+                signal: { type: 'offer', sdp: offer },
+              });
+            })
+            .catch(() => undefined);
+        }
+      };
+
       peerConnectionsRef.current.set(targetSocketId, pc);
 
       if (initiator) {
@@ -267,8 +372,106 @@ export default function App() {
       auth: { token },
       withCredentials: true,
       transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
     });
     socketRef.current = socket;
+
+    const ensureMicAlive = async () => {
+      const current = localStreamRef.current;
+      const hasLiveAudio = current && current.getAudioTracks().some((t) => t.readyState === 'live');
+      if (hasLiveAudio) return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        for (const track of stream.getAudioTracks()) {
+          track.enabled = !mutedRef.current;
+          track.onended = () => {
+            if (activeVoiceChannelIdRef.current) {
+              void ensureMicAlive();
+            }
+          };
+        }
+        localStreamRef.current = stream;
+        // Replace dead audio track on all live peer connections
+        const newTrack = stream.getAudioTracks()[0];
+        if (newTrack) {
+          for (const pc of peerConnectionsRef.current.values()) {
+            const sender = pc.getSenders().find((s) => s.track?.kind === 'audio' || !s.track);
+            if (sender) {
+              void sender.replaceTrack(newTrack).catch(() => undefined);
+            }
+          }
+        }
+      } catch {
+        // Keep user connected in listen-only mode if mic cannot be re-acquired automatically
+      }
+    };
+
+    let hasConnectedOnce = false;
+    socket.on('connect', () => {
+      if (hasConnectedOnce && activeVoiceChannelIdRef.current) {
+        const voiceChannelId = activeVoiceChannelIdRef.current;
+        // Only prune dead/failed peer connections; keep live WebRTC background audio intact
+        for (const [sid, pc] of Array.from(peerConnectionsRef.current.entries())) {
+          if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
+            pc.close();
+            peerConnectionsRef.current.delete(sid);
+            screenSendersRef.current.delete(sid);
+          }
+        }
+        void ensureMicAlive().finally(() => {
+          const screenActive = Boolean(
+            localScreenStreamRef.current &&
+              localScreenStreamRef.current.getVideoTracks().some((t) => t.readyState === 'live')
+          );
+          socket.emit('voice:join', {
+            channelId: voiceChannelId,
+            muted: mutedRef.current,
+            deafened: deafenedRef.current,
+            screenSharing: screenActive,
+          });
+        });
+      }
+      hasConnectedOnce = true;
+    });
+
+    const handleResumeFromBackground = () => {
+      if (!activeVoiceChannelIdRef.current) return;
+      if (audioCtxRef.current?.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => undefined);
+      }
+      for (const audio of remoteAudiosRef.current.values()) {
+        audio.muted = deafenedRef.current;
+        if (audio.paused) {
+          void audio.play().catch(() => undefined);
+        }
+      }
+      if (document.visibilityState === 'visible') {
+        if (!socket.connected) {
+          socket.connect();
+        }
+        void acquireWakeLock();
+        void ensureMicAlive();
+      }
+    };
+
+    const handleOnline = () => {
+      if (!socket.connected) {
+        socket.connect();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleResumeFromBackground);
+    window.addEventListener('pageshow', handleResumeFromBackground);
+    window.addEventListener('online', handleOnline);
 
     socket.on('presence:update', (payload: { onlineUserIds: string[] }) => {
       setOnlineUserIds(payload.onlineUserIds);
@@ -475,11 +678,16 @@ export default function App() {
     });
 
     return () => {
+      document.removeEventListener('visibilitychange', handleResumeFromBackground);
+      window.removeEventListener('pageshow', handleResumeFromBackground);
+      window.removeEventListener('online', handleOnline);
+      releaseWakeLock();
+      stopBackgroundAudioKeepAlive();
       cleanupVoicePeers();
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [token, loadWorkspace, createPeerConnection, cleanupVoicePeers]);
+  }, [token, loadWorkspace, createPeerConnection, cleanupVoicePeers, acquireWakeLock, releaseWakeLock, stopBackgroundAudioKeepAlive]);
 
   // Fetch messages when active text/DM channel changes
   useEffect(() => {
@@ -538,20 +746,90 @@ export default function App() {
     }
   }
 
+  // Keep mobile browsers recognizing active voice lobby as an ongoing audio session
+  useEffect(() => {
+    const nav = navigator as Navigator & {
+      mediaSession?: MediaSession;
+    };
+    if (!activeVoiceChannel) {
+      if (nav.mediaSession) {
+        nav.mediaSession.metadata = null;
+        nav.mediaSession.playbackState = 'none';
+      }
+      releaseWakeLock();
+      return;
+    }
+
+    void acquireWakeLock();
+    if (nav.mediaSession && typeof MediaMetadata !== 'undefined') {
+      try {
+        nav.mediaSession.metadata = new MediaMetadata({
+          title: activeVoiceChannel.name,
+          artist: 'Mini Discord',
+          album: 'Sesli Lobi',
+        });
+        nav.mediaSession.playbackState = 'playing';
+        nav.mediaSession.setActionHandler('play', () => {
+          for (const audio of remoteAudiosRef.current.values()) {
+            void audio.play().catch(() => undefined);
+          }
+        });
+        nav.mediaSession.setActionHandler('pause', () => {
+          // Keep audio alive during voice call
+          if (nav.mediaSession) nav.mediaSession.playbackState = 'playing';
+        });
+      } catch {
+        // Safe fallback if browser restricts MediaSession handlers
+      }
+    }
+  }, [activeVoiceChannel, acquireWakeLock, releaseWakeLock]);
+
   async function joinVoiceChannel(channel: Channel) {
     if (!token) return;
     setMicError('');
     if (activeVoiceChannelId === channel.id) {
       setShowVoiceStage(true);
       setMobileNavOpen(false);
+      startBackgroundAudioKeepAlive();
       return;
     }
 
     cleanupVoicePeers();
+    startBackgroundAudioKeepAlive();
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       for (const track of stream.getAudioTracks()) {
         track.enabled = !muted;
+        track.onended = () => {
+          if (activeVoiceChannelIdRef.current === channel.id) {
+            void navigator.mediaDevices
+              .getUserMedia({
+                audio: {
+                  echoCancellation: true,
+                  noiseSuppression: true,
+                  autoGainControl: true,
+                },
+              })
+              .then((fresh) => {
+                for (const t of fresh.getAudioTracks()) t.enabled = !mutedRef.current;
+                localStreamRef.current = fresh;
+                const newTrack = fresh.getAudioTracks()[0];
+                if (newTrack) {
+                  for (const pc of peerConnectionsRef.current.values()) {
+                    const sender = pc.getSenders().find((s) => s.track?.kind === 'audio' || !s.track);
+                    if (sender) void sender.replaceTrack(newTrack).catch(() => undefined);
+                  }
+                }
+              })
+              .catch(() => undefined);
+          }
+        };
       }
       localStreamRef.current = stream;
     } catch {
@@ -561,6 +839,7 @@ export default function App() {
     setActiveVoiceChannelId(channel.id);
     setShowVoiceStage(true);
     setMobileNavOpen(false);
+    void acquireWakeLock();
 
     socketRef.current?.emit('voice:join', {
       channelId: channel.id,
@@ -570,6 +849,8 @@ export default function App() {
   }
 
   function leaveVoiceChannel() {
+    releaseWakeLock();
+    stopBackgroundAudioKeepAlive();
     cleanupVoicePeers();
     socketRef.current?.emit('voice:leave');
     setActiveVoiceChannelId(null);
