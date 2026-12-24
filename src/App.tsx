@@ -18,6 +18,11 @@ import { Avatar } from './components/Avatar';
 import { MessageArea } from './components/MessageArea';
 import { VoiceBar, VoiceStage, type ScreenShareEntry } from './components/VoiceRoom';
 import {
+  ShareScreenModal,
+  AudioSettingsModal,
+  type AudioSettings,
+} from './components/VoiceModals';
+import {
   ServerActionModal,
   CreateChannelModal,
   InviteModal,
@@ -65,6 +70,38 @@ export default function App() {
   const [micError, setMicError] = useState('');
   const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
   const [remoteScreenStreams, setRemoteScreenStreams] = useState<Record<string, MediaStream>>({});
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => {
+    try {
+      const saved = localStorage.getItem('md_audio_settings');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<AudioSettings>;
+        return {
+          outgoingVolume:
+            typeof parsed.outgoingVolume === 'number'
+              ? Math.max(0, Math.min(2, parsed.outgoingVolume))
+              : 1,
+          incomingVolume:
+            typeof parsed.incomingVolume === 'number'
+              ? Math.max(0, Math.min(2, parsed.incomingVolume))
+              : 1,
+          screenShareVolume:
+            typeof parsed.screenShareVolume === 'number'
+              ? Math.max(0, Math.min(1, parsed.screenShareVolume))
+              : 0.45,
+          duckScreenAudio:
+            typeof parsed.duckScreenAudio === 'boolean' ? parsed.duckScreenAudio : true,
+        };
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return {
+      outgoingVolume: 1,
+      incomingVolume: 1,
+      screenShareVolume: 0.45,
+      duckScreenAudio: true,
+    };
+  });
 
   // UI chrome
   const [showMembers, setShowMembers] = useState(true);
@@ -76,16 +113,38 @@ export default function App() {
     | { type: 'channel'; defaultType: 'text' | 'voice' }
     | { type: 'invite' }
     | { type: 'profile' }
+    | { type: 'share-screen' }
+    | { type: 'audio-settings' }
   >(null);
 
   const socketRef = useRef<Socket | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const rawMicStreamRef = useRef<MediaStream | null>(null);
+  const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const micGainNodeRef = useRef<GainNode | null>(null);
+  const micDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const localScreenStreamRef = useRef<MediaStream | null>(null);
   const screenSendersRef = useRef<Map<string, RTCRtpSender[]>>(new Map());
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const remoteVoiceNodesRef = useRef<
+    Map<
+      string,
+      {
+        source: MediaStreamAudioSourceNode;
+        analyser: AnalyserNode;
+        gain: GainNode;
+        data: Uint8Array<ArrayBuffer>;
+      }
+    >
+  >(new Map());
+  const remoteScreenAudioNodesRef = useRef<
+    Map<string, { source: MediaStreamAudioSourceNode; gain: GainNode }>
+  >(new Map());
+  const lastSpeakingAtRef = useRef(0);
   const mutedRef = useRef(false);
   const deafenedRef = useRef(false);
+  const audioSettingsRef = useRef<AudioSettings>(audioSettings);
   const activeVoiceChannelIdRef = useRef<string | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -97,10 +156,69 @@ export default function App() {
 
   useEffect(() => {
     deafenedRef.current = deafened;
-    for (const audio of remoteAudiosRef.current.values()) {
-      audio.muted = deafened;
+    const ctx = audioCtxRef.current;
+    const now = ctx?.currentTime ?? 0;
+    for (const node of remoteVoiceNodesRef.current.values()) {
+      node.gain.gain.setTargetAtTime(
+        deafened ? 0 : audioSettingsRef.current.incomingVolume,
+        now,
+        0.03
+      );
+    }
+    for (const node of remoteScreenAudioNodesRef.current.values()) {
+      node.gain.gain.setTargetAtTime(
+        deafened ? 0 : audioSettingsRef.current.screenShareVolume,
+        now,
+        0.03
+      );
+    }
+    for (const [key, audio] of remoteAudiosRef.current.entries()) {
+      const usingWebAudio = key.endsWith(':screen')
+        ? remoteScreenAudioNodesRef.current.has(key)
+        : remoteVoiceNodesRef.current.has(key);
+      audio.muted = usingWebAudio ? true : deafened;
     }
   }, [deafened]);
+
+  useEffect(() => {
+    audioSettingsRef.current = audioSettings;
+    try {
+      localStorage.setItem('md_audio_settings', JSON.stringify(audioSettings));
+    } catch {
+      // Ignore storage access errors
+    }
+    const ctx = audioCtxRef.current;
+    const now = ctx?.currentTime ?? 0;
+    if (micGainNodeRef.current) {
+      micGainNodeRef.current.gain.setTargetAtTime(audioSettings.outgoingVolume, now, 0.03);
+    }
+    for (const node of remoteVoiceNodesRef.current.values()) {
+      node.gain.gain.setTargetAtTime(
+        deafenedRef.current ? 0 : audioSettings.incomingVolume,
+        now,
+        0.03
+      );
+    }
+    for (const node of remoteScreenAudioNodesRef.current.values()) {
+      node.gain.gain.setTargetAtTime(
+        deafenedRef.current ? 0 : audioSettings.screenShareVolume,
+        now,
+        0.03
+      );
+    }
+    for (const [key, audio] of remoteAudiosRef.current.entries()) {
+      const isScreen = key.endsWith(':screen');
+      const usingWebAudio = isScreen
+        ? remoteScreenAudioNodesRef.current.has(key)
+        : remoteVoiceNodesRef.current.has(key);
+      if (!usingWebAudio) {
+        audio.volume = Math.max(
+          0,
+          Math.min(1, isScreen ? audioSettings.screenShareVolume : audioSettings.incomingVolume)
+        );
+      }
+    }
+  }, [audioSettings]);
 
   useEffect(() => {
     activeVoiceChannelIdRef.current = activeVoiceChannelId;
@@ -230,6 +348,88 @@ export default function App() {
     }
   }, []);
 
+  const teardownMicPipeline = useCallback(() => {
+    try {
+      micSourceRef.current?.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    try {
+      micGainNodeRef.current?.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    micSourceRef.current = null;
+    micGainNodeRef.current = null;
+    micDestRef.current = null;
+    if (rawMicStreamRef.current) {
+      for (const track of rawMicStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      rawMicStreamRef.current = null;
+    }
+    if (localStreamRef.current) {
+      for (const track of localStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      localStreamRef.current = null;
+    }
+  }, []);
+
+  const buildProcessedMicStream = useCallback((rawStream: MediaStream): MediaStream => {
+    try {
+      const ctx = audioCtxRef.current;
+      if (ctx && ctx.state !== 'closed') {
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => undefined);
+        }
+        try {
+          micSourceRef.current?.disconnect();
+          micGainNodeRef.current?.disconnect();
+        } catch {
+          // Ignore
+        }
+        const source = ctx.createMediaStreamSource(rawStream);
+        const gain = ctx.createGain();
+        gain.gain.value = audioSettingsRef.current.outgoingVolume;
+        const dest = ctx.createMediaStreamDestination();
+        source.connect(gain);
+        gain.connect(dest);
+        micSourceRef.current = source;
+        micGainNodeRef.current = gain;
+        micDestRef.current = dest;
+        return dest.stream;
+      }
+    } catch {
+      // Fallback to raw stream if Web Audio graph is unavailable
+    }
+    return rawStream;
+  }, []);
+
+  const disconnectRemoteAudioNodes = useCallback((key: string) => {
+    const vNode = remoteVoiceNodesRef.current.get(key);
+    if (vNode) {
+      try {
+        vNode.source.disconnect();
+        vNode.analyser.disconnect();
+        vNode.gain.disconnect();
+      } catch {
+        // Ignore
+      }
+      remoteVoiceNodesRef.current.delete(key);
+    }
+    const sNode = remoteScreenAudioNodesRef.current.get(key);
+    if (sNode) {
+      try {
+        sNode.source.disconnect();
+        sNode.gain.disconnect();
+      } catch {
+        // Ignore
+      }
+      remoteScreenAudioNodesRef.current.delete(key);
+    }
+  }, []);
+
   // Cleanup WebRTC peers
   const cleanupVoicePeers = useCallback(() => {
     for (const pc of peerConnectionsRef.current.values()) {
@@ -237,6 +437,12 @@ export default function App() {
     }
     peerConnectionsRef.current.clear();
     screenSendersRef.current.clear();
+    for (const key of Array.from(remoteVoiceNodesRef.current.keys())) {
+      disconnectRemoteAudioNodes(key);
+    }
+    for (const key of Array.from(remoteScreenAudioNodesRef.current.keys())) {
+      disconnectRemoteAudioNodes(key);
+    }
     for (const audio of remoteAudiosRef.current.values()) {
       audio.pause();
       audio.srcObject = null;
@@ -250,13 +456,8 @@ export default function App() {
       localScreenStreamRef.current = null;
     }
     setLocalScreenStream(null);
-    if (localStreamRef.current) {
-      for (const track of localStreamRef.current.getTracks()) {
-        track.stop();
-      }
-      localStreamRef.current = null;
-    }
-  }, []);
+    teardownMicPipeline();
+  }, [disconnectRemoteAudioNodes, teardownMicPipeline]);
 
   const createPeerConnection = useCallback(
     (channelId: string, targetSocketId: string, initiator: boolean) => {
@@ -314,7 +515,8 @@ export default function App() {
           };
           return;
         }
-        const audioKey = stream.getVideoTracks().length > 0 ? `${targetSocketId}:screen` : targetSocketId;
+        const isScreenAudio = stream.getVideoTracks().length > 0;
+        const audioKey = isScreenAudio ? `${targetSocketId}:screen` : targetSocketId;
         let audio = remoteAudiosRef.current.get(audioKey);
         if (!audio) {
           audio = document.createElement('audio');
@@ -322,7 +524,57 @@ export default function App() {
           remoteAudiosRef.current.set(audioKey, audio);
         }
         audio.srcObject = stream;
-        audio.muted = deafenedRef.current;
+
+        // Route incoming audio through Web Audio mixer so gain sliders & auto-ducking work smoothly.
+        // Keep the <audio> element muted when routed through Web Audio to prevent double playback
+        // while keeping Chromium pulling WebRTC audio packets.
+        let routedViaWebAudio = false;
+        try {
+          const ctx = audioCtxRef.current;
+          if (ctx && ctx.state !== 'closed') {
+            if (ctx.state === 'suspended') {
+              void ctx.resume().catch(() => undefined);
+            }
+            disconnectRemoteAudioNodes(audioKey);
+            const source = ctx.createMediaStreamSource(stream);
+            const gain = ctx.createGain();
+            if (isScreenAudio) {
+              gain.gain.value = deafenedRef.current ? 0 : audioSettingsRef.current.screenShareVolume;
+              source.connect(gain);
+              gain.connect(ctx.destination);
+              remoteScreenAudioNodesRef.current.set(audioKey, { source, gain });
+            } else {
+              const analyser = ctx.createAnalyser();
+              analyser.fftSize = 256;
+              gain.gain.value = deafenedRef.current ? 0 : audioSettingsRef.current.incomingVolume;
+              source.connect(analyser);
+              analyser.connect(gain);
+              gain.connect(ctx.destination);
+              remoteVoiceNodesRef.current.set(audioKey, {
+                source,
+                analyser,
+                gain,
+                data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
+              });
+            }
+            routedViaWebAudio = true;
+          }
+        } catch {
+          routedViaWebAudio = false;
+        }
+
+        audio.muted = routedViaWebAudio ? true : deafenedRef.current;
+        if (!routedViaWebAudio) {
+          audio.volume = Math.max(
+            0,
+            Math.min(
+              1,
+              isScreenAudio
+                ? audioSettingsRef.current.screenShareVolume
+                : audioSettingsRef.current.incomingVolume
+            )
+          );
+        }
         void audio.play().catch(() => undefined);
       };
 
@@ -553,6 +805,7 @@ export default function App() {
       }
       screenSendersRef.current.delete(payload.socketId);
       for (const key of [payload.socketId, `${payload.socketId}:screen`]) {
+        disconnectRemoteAudioNodes(key);
         const audio = remoteAudiosRef.current.get(key);
         if (audio) {
           audio.pause();
@@ -687,7 +940,7 @@ export default function App() {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [token, loadWorkspace, createPeerConnection, cleanupVoicePeers, acquireWakeLock, releaseWakeLock, stopBackgroundAudioKeepAlive]);
+  }, [token, loadWorkspace, createPeerConnection, cleanupVoicePeers, acquireWakeLock, releaseWakeLock, stopBackgroundAudioKeepAlive, disconnectRemoteAudioNodes]);
 
   // Fetch messages when active text/DM channel changes
   useEffect(() => {
@@ -797,41 +1050,54 @@ export default function App() {
     cleanupVoicePeers();
     startBackgroundAudioKeepAlive();
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const rawStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
         },
       });
-      for (const track of stream.getAudioTracks()) {
-        track.enabled = !muted;
-        track.onended = () => {
-          if (activeVoiceChannelIdRef.current === channel.id) {
-            void navigator.mediaDevices
-              .getUserMedia({
-                audio: {
-                  echoCancellation: true,
-                  noiseSuppression: true,
-                  autoGainControl: true,
-                },
-              })
-              .then((fresh) => {
-                for (const t of fresh.getAudioTracks()) t.enabled = !mutedRef.current;
-                localStreamRef.current = fresh;
-                const newTrack = fresh.getAudioTracks()[0];
-                if (newTrack) {
-                  for (const pc of peerConnectionsRef.current.values()) {
-                    const sender = pc.getSenders().find((s) => s.track?.kind === 'audio' || !s.track);
-                    if (sender) void sender.replaceTrack(newTrack).catch(() => undefined);
+      rawMicStreamRef.current = rawStream;
+      const attachRecovery = (src: MediaStream) => {
+        for (const track of src.getAudioTracks()) {
+          track.enabled = true;
+          track.onended = () => {
+            if (activeVoiceChannelIdRef.current === channel.id) {
+              void navigator.mediaDevices
+                .getUserMedia({
+                  audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true,
+                  },
+                })
+                .then((fresh) => {
+                  rawMicStreamRef.current = fresh;
+                  attachRecovery(fresh);
+                  const processed = buildProcessedMicStream(fresh);
+                  for (const t of processed.getAudioTracks()) t.enabled = !mutedRef.current;
+                  localStreamRef.current = processed;
+                  const newTrack = processed.getAudioTracks()[0];
+                  if (newTrack) {
+                    for (const pc of peerConnectionsRef.current.values()) {
+                      const sender = pc
+                        .getSenders()
+                        .find((s) => s.track?.kind === 'audio' || !s.track);
+                      if (sender) void sender.replaceTrack(newTrack).catch(() => undefined);
+                    }
                   }
-                }
-              })
-              .catch(() => undefined);
-          }
-        };
+                })
+                .catch(() => undefined);
+            }
+          };
+        }
+      };
+      attachRecovery(rawStream);
+      const processedStream = buildProcessedMicStream(rawStream);
+      for (const track of processedStream.getAudioTracks()) {
+        track.enabled = !mutedRef.current;
       }
-      localStreamRef.current = stream;
+      localStreamRef.current = processedStream;
     } catch {
       setMicError('Mikrofon erişimi alınamadı; dinleme modunda katıldınız.');
     }
@@ -858,11 +1124,17 @@ export default function App() {
     setMicError('');
   }
 
-  function toggleMute() {
-    const next = !muted;
+  const toggleMute = useCallback(() => {
+    const next = !mutedRef.current;
+    mutedRef.current = next;
     setMuted(next);
     if (localStreamRef.current) {
       for (const track of localStreamRef.current.getAudioTracks()) {
+        track.enabled = !next;
+      }
+    }
+    if (rawMicStreamRef.current) {
+      for (const track of rawMicStreamRef.current.getAudioTracks()) {
         track.enabled = !next;
       }
     }
@@ -870,10 +1142,80 @@ export default function App() {
       socketRef.current?.emit('voice:state', {
         channelId: activeVoiceChannelIdRef.current,
         muted: next,
-        deafened,
+        deafened: deafenedRef.current,
       });
     }
-  }
+  }, []);
+
+  // Voice-priority auto-ducking: lower remote screen-share audio whenever someone speaks
+  useEffect(() => {
+    if (!activeVoiceChannelId) return;
+    const interval = window.setInterval(() => {
+      const ctx = audioCtxRef.current;
+      if (!ctx || ctx.state === 'closed') return;
+      if (remoteScreenAudioNodesRef.current.size === 0) return;
+
+      const settings = audioSettingsRef.current;
+      if (deafenedRef.current) {
+        for (const node of remoteScreenAudioNodesRef.current.values()) {
+          node.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.04);
+        }
+        return;
+      }
+
+      let someoneSpeaking = false;
+      if (settings.duckScreenAudio) {
+        for (const node of remoteVoiceNodesRef.current.values()) {
+          node.analyser.getByteTimeDomainData(node.data);
+          let sumSq = 0;
+          for (let i = 0; i < node.data.length; i += 1) {
+            const normalized = (node.data[i] - 128) / 128;
+            sumSq += normalized * normalized;
+          }
+          const rms = Math.sqrt(sumSq / node.data.length);
+          if (rms > 0.018) {
+            someoneSpeaking = true;
+            break;
+          }
+        }
+      }
+
+      const nowMs = Date.now();
+      if (someoneSpeaking) {
+        lastSpeakingAtRef.current = nowMs;
+      }
+      const shouldDuck = settings.duckScreenAudio && nowMs - lastSpeakingAtRef.current < 700;
+      const targetGain = shouldDuck
+        ? settings.screenShareVolume * 0.25
+        : settings.screenShareVolume;
+
+      for (const node of remoteScreenAudioNodesRef.current.values()) {
+        node.gain.gain.setTargetAtTime(targetGain, ctx.currentTime, shouldDuck ? 0.08 : 0.25);
+      }
+    }, 100);
+
+    return () => window.clearInterval(interval);
+  }, [activeVoiceChannelId]);
+
+  // Period (.) hotkey to toggle microphone mute while in a voice channel (ignored in text inputs)
+  useEffect(() => {
+    if (!activeVoiceChannelId) return;
+    function handleMuteHotkey(e: KeyboardEvent) {
+      if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key !== '.' && e.code !== 'Period' && e.code !== 'NumpadDecimal') return;
+      const active = document.activeElement as HTMLElement | null;
+      if (active) {
+        const tag = active.tagName.toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || active.isContentEditable) {
+          return;
+        }
+      }
+      e.preventDefault();
+      toggleMute();
+    }
+    window.addEventListener('keydown', handleMuteHotkey);
+    return () => window.removeEventListener('keydown', handleMuteHotkey);
+  }, [activeVoiceChannelId, toggleMute]);
 
   function toggleDeafen() {
     const next = !deafened;
@@ -945,13 +1287,19 @@ export default function App() {
     }
   }
 
-  async function toggleScreenShare() {
+  function toggleScreenShare() {
     setMicError('');
     if (localScreenStreamRef.current) {
       stopScreenShare();
       return;
     }
+    if (!activeVoiceChannelIdRef.current) return;
+    setModal({ type: 'share-screen' });
+  }
 
+  async function startScreenShare(includeAudio: boolean) {
+    setModal(null);
+    setMicError('');
     const channelId = activeVoiceChannelIdRef.current;
     if (!channelId) return;
 
@@ -964,12 +1312,23 @@ export default function App() {
     try {
       screenStream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 30, max: 30 } },
-        audio: true,
+        audio: includeAudio
+          ? {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+            }
+          : false,
       });
     } catch {
-      try {
-        screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      } catch {
+      if (includeAudio) {
+        try {
+          screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+        } catch {
+          setMicError('Ekran paylaşımı iptal edildi veya tarayıcı izni verilmedi.');
+          return;
+        }
+      } else {
         setMicError('Ekran paylaşımı iptal edildi veya tarayıcı izni verilmedi.');
         return;
       }
@@ -1430,7 +1789,8 @@ export default function App() {
             isScreenSharing={Boolean(localScreenStream)}
             onToggleMute={toggleMute}
             onToggleDeafen={toggleDeafen}
-            onToggleScreenShare={() => void toggleScreenShare()}
+            onToggleScreenShare={toggleScreenShare}
+            onOpenAudioSettings={() => setModal({ type: 'audio-settings' })}
             onLeave={leaveVoiceChannel}
           />
         )}
@@ -1526,7 +1886,8 @@ export default function App() {
             livekitConfigured={Boolean(health?.livekitConfigured)}
             onToggleMute={toggleMute}
             onToggleDeafen={toggleDeafen}
-            onToggleScreenShare={() => void toggleScreenShare()}
+            onToggleScreenShare={toggleScreenShare}
+            onOpenAudioSettings={() => setModal({ type: 'audio-settings' })}
             onLeave={leaveVoiceChannel}
             onOpenMobileNav={() => setMobileNavOpen(true)}
           />
@@ -1782,6 +2143,19 @@ export default function App() {
           user={user}
           onClose={() => setModal(null)}
           onSave={handleSaveProfile}
+        />
+      )}
+      {modal?.type === 'share-screen' && (
+        <ShareScreenModal
+          onCancel={() => setModal(null)}
+          onStartShare={(includeAudio) => void startScreenShare(includeAudio)}
+        />
+      )}
+      {modal?.type === 'audio-settings' && (
+        <AudioSettingsModal
+          settings={audioSettings}
+          onChange={setAudioSettings}
+          onClose={() => setModal(null)}
         />
       )}
     </div>

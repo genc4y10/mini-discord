@@ -4,6 +4,7 @@ const {
   Menu,
   Tray,
   desktopCapturer,
+  ipcMain,
   nativeImage,
   session,
   shell,
@@ -67,10 +68,13 @@ function isAllowedExternalUrl(targetUrl) {
 const SERVER_URL = resolveServerUrl();
 const SERVER_ORIGIN = new URL(SERVER_URL).origin;
 const ICON_PATH = path.join(__dirname, 'icon.png');
+const PICKER_HTML = path.join(__dirname, 'picker.html');
+const PICKER_PRELOAD = path.join(__dirname, 'picker-preload.js');
 
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
+let activePickerWindow = null;
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
@@ -94,7 +98,7 @@ function createTray() {
 
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: 'Mini Discord\'u Ac',
+      label: "Mini Discord'u Ac",
       click: () => {
         if (mainWindow) {
           mainWindow.show();
@@ -121,6 +125,120 @@ function createTray() {
       mainWindow.show();
       mainWindow.focus();
     }
+  });
+}
+
+function openDisplayPicker(audioRequested) {
+  return new Promise(async (resolve) => {
+    if (activePickerWindow && !activePickerWindow.isDestroyed()) {
+      activePickerWindow.close();
+      activePickerWindow = null;
+    }
+
+    let rawSources = [];
+    try {
+      rawSources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 420, height: 240 },
+        fetchWindowIcons: true,
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+
+    if (!rawSources.length) {
+      resolve(null);
+      return;
+    }
+
+    const serializedSources = rawSources.map((src) => ({
+      id: src.id,
+      name: src.name || (src.id.startsWith('screen:') ? 'Ekran' : 'Pencere'),
+      thumbnailDataUrl: src.thumbnail.toDataURL(),
+      appIconDataUrl:
+        src.appIcon && !src.appIcon.isEmpty() ? src.appIcon.toDataURL() : null,
+    }));
+
+    const picker = new BrowserWindow({
+      width: 760,
+      height: 540,
+      minWidth: 520,
+      minHeight: 400,
+      parent: mainWindow || undefined,
+      modal: Boolean(mainWindow),
+      title: 'Ekran veya Uygulama Seç',
+      backgroundColor: '#14171e',
+      autoHideMenuBar: true,
+      resizable: true,
+      webPreferences: {
+        preload: PICKER_PRELOAD,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: false,
+      },
+    });
+    activePickerWindow = picker;
+    picker.setMenu(null);
+
+    let settled = false;
+    const cleanup = () => {
+      ipcMain.removeHandler('picker:get-sources');
+      ipcMain.removeListener('picker:select', onSelect);
+      ipcMain.removeListener('picker:cancel', onCancel);
+      if (activePickerWindow === picker) activePickerWindow = null;
+    };
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!picker.isDestroyed()) picker.close();
+      resolve(result);
+    };
+
+    const onSelect = (event, payload) => {
+      if (event.sender !== picker.webContents) return;
+      if (!payload || typeof payload.id !== 'string') {
+        finish(null);
+        return;
+      }
+      const chosen = rawSources.find((s) => s.id === payload.id);
+      if (!chosen) {
+        finish(null);
+        return;
+      }
+      finish({
+        source: chosen,
+        includeAudio: Boolean(payload.includeAudio),
+      });
+    };
+
+    const onCancel = (event) => {
+      if (event.sender !== picker.webContents) return;
+      finish(null);
+    };
+
+    ipcMain.handle('picker:get-sources', (event) => {
+      if (event.sender !== picker.webContents) return { sources: [], audioRequested: false };
+      return {
+        sources: serializedSources,
+        audioRequested: Boolean(audioRequested),
+      };
+    });
+    ipcMain.on('picker:select', onSelect);
+    ipcMain.on('picker:cancel', onCancel);
+
+    picker.on('closed', () => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve(null);
+      }
+    });
+
+    picker.loadFile(PICKER_HTML).catch(() => finish(null));
   });
 }
 
@@ -151,30 +269,31 @@ function setupPermissions() {
   });
 
   if (typeof ses.setDisplayMediaRequestHandler === 'function') {
-    ses.setDisplayMediaRequestHandler(
-      async (request, callback) => {
-        try {
-          if (!isSameOrigin(request.securityOrigin || SERVER_ORIGIN, SERVER_ORIGIN)) {
-            callback({});
-            return;
-          }
-          const sources = await desktopCapturer.getSources({
-            types: ['screen', 'window'],
-          });
-          if (!sources.length) {
-            callback({});
-            return;
-          }
+    ses.setDisplayMediaRequestHandler(async (request, callback) => {
+      try {
+        if (!isSameOrigin(request.securityOrigin || SERVER_ORIGIN, SERVER_ORIGIN)) {
+          callback({});
+          return;
+        }
+        const selection = await openDisplayPicker(Boolean(request.audioRequested));
+        if (!selection || !selection.source) {
+          callback({});
+          return;
+        }
+        if (selection.includeAudio) {
           callback({
-            video: sources[0],
+            video: selection.source,
             audio: 'loopback',
           });
-        } catch {
-          callback({});
+        } else {
+          callback({
+            video: selection.source,
+          });
         }
-      },
-      { useSystemPicker: true }
-    );
+      } catch {
+        callback({});
+      }
+    });
   }
 }
 

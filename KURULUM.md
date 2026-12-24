@@ -106,6 +106,9 @@ Bu proje içinde gerçek bir Electron + `electron-builder` NSIS masaüstü paket
      ```
      DESKTOP_EXE_URL=https://.../Mini-Discord-Setup.exe
      ```
+   - **GitHub deponuz Private (gizli) ise başkaları linkten indiremez!** İki çözümden birini seçin:
+     - **Kolay çözüm:** Dosyayı **Supabase Storage** (public bucket) içine yükleyip public URL'yi `DESKTOP_EXE_URL` olarak kullanın *(ya da GitHub deponuzu Public yapın)*.
+     - **Repo gizli kalsın istiyorsanız:** GitHub'da yalnızca o repo için **Contents: Read-only** izinli bir fine-grained token üretip Render'a `GITHUB_TOKEN` olarak ekleyin; `/api/download-desktop` dosyayı sizin token'ınızla sunucu üzerinden herkese güvenli şekilde indirir (token istemciye gönderilmez).
    - *(Alternatif olarak dosyayı doğrudan sunucu içinde `desktop-release/Mini-Discord-Setup.exe` veya `public/downloads/Mini-Discord-Setup.exe` konumuna koyarsanız da `/api/download-desktop` otomatik olarak sunar.)*
    - Bu ayardan sonra giriş ekranındaki **Windows (.exe) indir** düğmesi kullanıcıları doğrudan gerçek kurulum dosyasına ulaştırır.
 

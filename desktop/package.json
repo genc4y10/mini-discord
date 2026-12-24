@@ -21,6 +21,8 @@
     },
     "files": [
       "main.js",
+      "picker.html",
+      "picker-preload.js",
       "build-config.json",
       "icon.png",
       "package.json"

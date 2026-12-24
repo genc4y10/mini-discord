@@ -4,6 +4,7 @@ import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { Readable } from 'stream';
 import multer from 'multer';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -1267,6 +1268,134 @@ function findLocalDesktopExe(): string | null {
   return null;
 }
 
+function parseGitHubReleaseUrl(
+  rawUrl: string
+):
+  | { kind: 'download'; owner: string; repo: string; tag: string; filename: string }
+  | { kind: 'asset'; apiUrl: string }
+  | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.hostname === 'github.com') {
+      const m = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/releases\/download\/([^/]+)\/([^/]+)$/);
+      if (!m) return null;
+      return {
+        kind: 'download',
+        owner: m[1],
+        repo: m[2],
+        tag: decodeURIComponent(m[3]),
+        filename: decodeURIComponent(m[4]),
+      };
+    }
+    if (parsed.hostname === 'api.github.com') {
+      if (/^\/repos\/[^/]+\/[^/]+\/releases\/assets\/\d+$/.test(parsed.pathname)) {
+        return { kind: 'asset', apiUrl: parsed.toString() };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedGitHubAssetRedirect(location: string): boolean {
+  try {
+    const parsed = new URL(location);
+    if (parsed.protocol !== 'https:') return false;
+    return (
+      parsed.hostname.endsWith('.githubusercontent.com') ||
+      parsed.hostname === 'github.com' ||
+      parsed.hostname.endsWith('.github.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function proxyPrivateGitHubRelease(
+  externalUrl: string,
+  githubToken: string,
+  res: Response
+): Promise<boolean> {
+  const parsed = parseGitHubReleaseUrl(externalUrl);
+  if (!parsed) return false;
+
+  const baseHeaders = {
+    Authorization: `Bearer ${githubToken}`,
+    'User-Agent': 'mini-discord-server',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+
+  let assetApiUrl: string;
+  if (parsed.kind === 'asset') {
+    assetApiUrl = parsed.apiUrl;
+  } else {
+    const releaseRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/tags/${encodeURIComponent(parsed.tag)}`,
+      { headers: { ...baseHeaders, Accept: 'application/vnd.github+json' } }
+    );
+    if (!releaseRes.ok) {
+      res.status(releaseRes.status === 404 ? 404 : 502).json({
+        error: 'GitHub release bilgisi alınamadı. Repo veya GITHUB_TOKEN izinlerini kontrol edin.',
+      });
+      return true;
+    }
+    const releaseData = (await releaseRes.json()) as {
+      assets?: Array<{ name?: string; url?: string }>;
+    };
+    const match = releaseData.assets?.find((a) => a.name === parsed.filename && a.url);
+    if (!match?.url || !parseGitHubReleaseUrl(match.url)) {
+      res.status(404).json({ error: 'Release içinde belirtilen kurulum dosyası bulunamadı.' });
+      return true;
+    }
+    assetApiUrl = match.url;
+  }
+
+  // Request asset with manual redirect so GITHUB_TOKEN is NEVER forwarded to signed storage URLs
+  const assetRes = await fetch(assetApiUrl, {
+    headers: { ...baseHeaders, Accept: 'application/octet-stream' },
+    redirect: 'manual',
+  });
+
+  let downloadRes: globalThis.Response = assetRes;
+  if (assetRes.status >= 300 && assetRes.status < 400) {
+    const location = assetRes.headers.get('location');
+    if (!location || !isAllowedGitHubAssetRedirect(location)) {
+      res.status(502).json({ error: 'Güvenli indirme yönlendirmesi alınamadı.' });
+      return true;
+    }
+    downloadRes = await fetch(location, { redirect: 'follow' });
+  }
+
+  if (!downloadRes.ok || !downloadRes.body) {
+    res.status(502).json({ error: 'Kurulum dosyası indirilemedi.' });
+    return true;
+  }
+
+  const contentLength = downloadRes.headers.get('content-length');
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', 'attachment; filename="Mini-Discord-Setup.exe"');
+  if (contentLength) {
+    res.setHeader('Content-Length', contentLength);
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+
+  const nodeStream = Readable.fromWeb(
+    downloadRes.body as unknown as Parameters<typeof Readable.fromWeb>[0]
+  );
+  nodeStream.on('error', () => {
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Dosya akışı sırasında hata oluştu.' });
+    } else {
+      res.end();
+    }
+  });
+  nodeStream.pipe(res);
+  return true;
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
@@ -1278,8 +1407,24 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.get('/api/download-desktop', (_req, res) => {
+app.get('/api/download-desktop', async (_req, res) => {
   const externalUrl = getValidatedDesktopExeUrl();
+  const githubToken = (process.env.GITHUB_TOKEN || '').trim();
+
+  if (externalUrl && githubToken && parseGitHubReleaseUrl(externalUrl)) {
+    try {
+      const handled = await proxyPrivateGitHubRelease(externalUrl, githubToken, res);
+      if (handled) return;
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: 'GitHub üzerinden masaüstü kurulum dosyası alınırken bir hata oluştu.',
+        });
+      }
+      return;
+    }
+  }
+
   if (externalUrl) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
