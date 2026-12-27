@@ -239,7 +239,7 @@ function makeInitialDb(): Database {
         id: 'msg-welcome-1',
         channelId: generalChannelId,
         authorId: 'system',
-        authorName: 'Mini Discord',
+        authorName: 'Duman',
         authorColor: '#4F6BF6',
         content: 'Hoş geldin! Mesaj gönderebilir, dosya yükleyebilir, emoji tepkisi bırakabilir veya sol menüden yeni sunucu ve kanallar oluşturabilirsin.',
         attachment: null,
@@ -254,7 +254,7 @@ function makeInitialDb(): Database {
         id: 'msg-welcome-2',
         channelId: announceChannelId,
         authorId: 'system',
-        authorName: 'Mini Discord',
+        authorName: 'Duman',
         authorColor: '#4F6BF6',
         content: 'Bu sunucuya arkadaşlarını davet etmek için üst çubuktaki davet kodu düğmesini kullanabilirsin: MERKEZ1',
         attachment: null,
@@ -1481,10 +1481,11 @@ function getValidatedDesktopExeUrl(): string | null {
 }
 
 function findLocalDesktopExe(): string | null {
-  const fileName = 'Mini-Discord-Setup.exe';
   const candidates = [
-    path.resolve(process.cwd(), 'desktop-release', fileName),
-    path.resolve(process.cwd(), 'public', 'downloads', fileName),
+    path.resolve(process.cwd(), 'desktop-release', 'Duman-Setup.exe'),
+    path.resolve(process.cwd(), 'public', 'downloads', 'Duman-Setup.exe'),
+    path.resolve(process.cwd(), 'desktop-release', 'Mini-Discord-Setup.exe'),
+    path.resolve(process.cwd(), 'public', 'downloads', 'Mini-Discord-Setup.exe'),
   ];
   for (const filePath of candidates) {
     try {
@@ -1615,7 +1616,7 @@ async function proxyPrivateGitHubRelease(
 
   const contentLength = downloadRes.headers.get('content-length');
   res.setHeader('Content-Type', 'application/octet-stream');
-  res.setHeader('Content-Disposition', 'attachment; filename="Mini-Discord-Setup.exe"');
+  res.setHeader('Content-Disposition', 'attachment; filename="Duman-Setup.exe"');
   if (contentLength) {
     res.setHeader('Content-Length', contentLength);
   }
@@ -1793,7 +1794,7 @@ app.get('/api/download-desktop', async (_req, res) => {
   if (localPath) {
     const stat = fs.statSync(localPath);
     res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Disposition', 'attachment; filename="Mini-Discord-Setup.exe"');
+    res.setHeader('Content-Disposition', 'attachment; filename="Duman-Setup.exe"');
     res.setHeader('Content-Length', String(stat.size));
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
@@ -2061,7 +2062,7 @@ app.post('/api/servers', requireAuth, async (req: AuthedRequest, res) => {
       id: `msg-${crypto.randomUUID()}`,
       channelId: textChannel.id,
       authorId: 'system',
-      authorName: 'Mini Discord',
+      authorName: 'Duman',
       authorColor: server.color,
       content: `${name} sunucusu oluşturuldu. Davet kodu: ${server.inviteCode}`,
       attachment: null,
@@ -2375,8 +2376,8 @@ app.post('/api/channels/:channelId/messages', requireAuth, async (req: AuthedReq
   try {
     const user = req.user!;
     const channel = db.channels.find((c) => c.id === req.params.channelId);
-    if (!channel || channel.type === 'voice') {
-      res.status(404).json({ error: 'Metin kanalı bulunamadı.' });
+    if (!channel) {
+      res.status(404).json({ error: 'Kanal bulunamadı.' });
       return;
     }
     if (!canAccessChannel(user.id, channel)) {
@@ -2741,7 +2742,7 @@ async function start(): Promise<void> {
   }
 
   httpServer.listen(PORT, HOST, () => {
-    console.log(`Mini Discord sunucusu çalışıyor: http://${HOST}:${PORT} (${IS_PROD ? 'production' : 'development'})`);
+    console.log(`Duman sunucusu çalışıyor: http://${HOST}:${PORT} (${IS_PROD ? 'production' : 'development'})`);
   });
 }
 

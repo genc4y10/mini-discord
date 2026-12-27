@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from 'react';
 import {
-  MessageSquare,
   ArrowRight,
   Loader2,
   Hash,
@@ -105,10 +104,12 @@ export function AuthScreen({ onAuthenticated, desktopExeAvailable = false }: Aut
         <div className="order-2 lg:order-1 lg:col-span-6 p-6 sm:p-8 lg:p-10 flex flex-col justify-between bg-[#14171E] border-t lg:border-t-0 lg:border-r border-[#2B313E]">
           <div>
             <div className="flex items-center gap-3 mb-6 lg:mb-10">
-              <div className="w-9 h-9 rounded-xl bg-[#4F6BF6] flex items-center justify-center shrink-0">
-                <MessageSquare className="w-5 h-5 text-white" />
-              </div>
-              <span className="text-lg font-semibold tracking-tight text-white">Mini Discord</span>
+              <img
+                src="/duman-logo.png"
+                alt="Duman"
+                className="w-10 h-10 rounded-xl shadow-[0_0_18px_rgba(52,211,153,0.22)] shrink-0"
+              />
+              <span className="text-xl font-semibold tracking-tight text-white">Duman</span>
             </div>
 
             <h1 className="text-2xl lg:text-3xl font-semibold tracking-tight text-white leading-tight mb-4 [text-wrap:balance]">
@@ -190,10 +191,12 @@ export function AuthScreen({ onAuthenticated, desktopExeAvailable = false }: Aut
         {/* Right auth form */}
         <div className="order-1 lg:order-2 lg:col-span-6 p-6 sm:p-8 lg:p-10 flex flex-col justify-center">
           <div className="flex items-center gap-2.5 mb-5 lg:hidden">
-            <div className="w-8 h-8 rounded-lg bg-[#4F6BF6] flex items-center justify-center shrink-0">
-              <MessageSquare className="w-4 h-4 text-white" />
-            </div>
-            <span className="text-base font-semibold tracking-tight text-white">Mini Discord</span>
+            <img
+              src="/duman-logo.png"
+              alt="Duman"
+              className="w-9 h-9 rounded-xl shadow-[0_0_14px_rgba(52,211,153,0.2)] shrink-0"
+            />
+            <span className="text-lg font-semibold tracking-tight text-white">Duman</span>
           </div>
           <div className="flex items-center gap-1 p-1 bg-[#111318] border border-[#2B313E] rounded-lg mb-6 lg:mb-7">
             <button
@@ -347,13 +350,13 @@ export function AuthScreen({ onAuthenticated, desktopExeAvailable = false }: Aut
               ) : (
                 <ol className="text-sm text-[#B7C0D1] space-y-2 list-decimal list-inside leading-relaxed">
                   <li>Chrome veya Edge adres çubuğunun sağındaki <strong className="text-white">Uygulamayı yükle</strong> simgesine tıklayın.</li>
-                  <li>Görünmüyorsa tarayıcı menüsünden <strong className="text-white">Kaydet ve paylaş → Mini Discord&apos;u yükle</strong> yolunu seçin.</li>
+                  <li>Görünmüyorsa tarayıcı menüsünden <strong className="text-white">Kaydet ve paylaş → Duman&apos;ı yükle</strong> yolunu seçin.</li>
                 </ol>
               )
             ) : (
               <div className="space-y-3 text-sm text-[#B7C0D1] leading-relaxed">
                 <p>
-                  Gerçek <code className="px-1.5 py-0.5 rounded bg-[#111318] text-[#E6E9F0] text-xs">Mini-Discord-Setup.exe</code> kurulum dosyası henüz sunucuya bağlanmamış.
+                  Gerçek <code className="px-1.5 py-0.5 rounded bg-[#111318] text-[#E6E9F0] text-xs">Duman-Setup.exe</code> kurulum dosyası henüz sunucuya bağlanmamış.
                 </p>
                 <ol className="space-y-2 list-decimal list-inside">
                   <li>ZIP içindeki <code className="px-1.5 py-0.5 rounded bg-[#111318] text-[#E6E9F0] text-xs">desktop/</code> klasöründe Windows&apos;ta <code className="px-1.5 py-0.5 rounded bg-[#111318] text-[#E6E9F0] text-xs">npm install &amp;&amp; npm run dist</code> çalıştırın (veya GitHub Actions iş akışını başlatın).</li>

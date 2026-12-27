@@ -1,4 +1,4 @@
--- Mini Discord - Supabase PostgreSQL Şeması
+-- Duman - Supabase PostgreSQL Şeması
 -- Kullanım: Supabase Dashboard -> SQL Editor -> New query -> bu dosyanın tamamını yapıştırıp "Run" deyin.
 
 CREATE TABLE IF NOT EXISTS public.users (
@@ -81,7 +81,7 @@ VALUES
     'msg-welcome-1',
     'chn-genel',
     'system',
-    'Mini Discord',
+    'Duman',
     '#4F6BF6',
     'Hoş geldin! Mesaj gönderebilir, dosya yükleyebilir, emoji tepkisi bırakabilir, sesli odada ekran paylaşabilir veya sol menüden yeni sunucu ve kanallar oluşturabilirsin.',
     TRUE
@@ -90,7 +90,7 @@ VALUES
     'msg-welcome-2',
     'chn-duyurular',
     'system',
-    'Mini Discord',
+    'Duman',
     '#4F6BF6',
     'Bu sunucuya arkadaşlarını davet etmek için üst çubuktaki davet kodu düğmesini kullanabilirsin: MERKEZ1',
     TRUE

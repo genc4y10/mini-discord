@@ -247,11 +247,11 @@ function createTray() {
   if (tray) return;
   const icon = nativeImage.createFromPath(ICON_PATH);
   tray = new Tray(icon);
-  tray.setToolTip('Mini Discord');
+  tray.setToolTip('Duman');
 
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: "Mini Discord'u Ac",
+      label: "Duman'ı Aç",
       click: () => {
         if (mainWindow) {
           mainWindow.show();
@@ -458,7 +458,7 @@ function createWindow() {
     height: 800,
     minWidth: 380,
     minHeight: 560,
-    title: 'Mini Discord',
+    title: 'Duman',
     icon: ICON_PATH,
     backgroundColor: '#111318',
     autoHideMenuBar: true,
@@ -520,7 +520,7 @@ function createWindow() {
       return { ok: false, error: 'Güncelleme zaten indiriliyor.' };
     }
     updateDownloadInProgress = true;
-    const destPath = path.join(app.getPath('temp'), 'Mini-Discord-Setup-update.exe');
+    const destPath = path.join(app.getPath('temp'), 'Duman-Setup-update.exe');
     const emitProgress = (payload) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('update:progress', payload);
@@ -578,7 +578,7 @@ function createWindow() {
     const body =
       payload && typeof payload.body === 'string'
         ? payload.body.slice(0, 160)
-        : 'Mini Discord üzerinden sesli arama';
+        : 'Duman üzerinden sesli arama';
 
     if (!mainWindow.isVisible()) mainWindow.show();
     if (mainWindow.isMinimized()) mainWindow.restore();

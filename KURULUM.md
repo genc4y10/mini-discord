@@ -1,4 +1,4 @@
-# Mini Discord Kurulum ve Yayınlama Rehberi
+# Duman Kurulum ve Yayınlama Rehberi
 
 Bu proje **yerelde**, **Render.com** üzerinde ve **Docker / VPS (`docker-compose.prod.yml`)** ortamında çalışacak şekilde hazırlanmıştır. Kullanıcılar, sunucular, metin/ses kanalları ve mesajlar **Supabase (PostgreSQL)** üzerinde kalıcı olarak saklanır.
 
@@ -89,31 +89,31 @@ Bu proje **yerelde**, **Render.com** üzerinde ve **Docker / VPS (`docker-compos
 Kullanıcılarınıza masaüstü uygulama deneyimini **iki gerçek yolla** sunabilirsiniz:
 
 ### Yöntem A — Tarayıcıdan Anında Yükleme (PWA, ek kurulum gerektirmez)
-- Giriş ekranındaki **Uygulamayı yükle** düğmesi Windows, macOS, Android ve iOS'ta Mini Discord'u tarayıcı penceresinden bağımsız, masaüstü/ana ekran simgeli gerçek bir uygulama olarak yükler.
+- Giriş ekranındaki **Uygulamayı yükle** düğmesi Windows, macOS, Android ve iOS'ta Duman'ı tarayıcı penceresinden bağımsız, masaüstü/ana ekran simgeli gerçek bir uygulama olarak yükler.
 
-### Yöntem B — Gerçek Windows Kurulum Dosyası (`Mini-Discord-Setup.exe`)
+### Yöntem B — Gerçek Windows Kurulum Dosyası (`Duman-Setup.exe`)
 Bu proje içinde gerçek bir Electron + `electron-builder` NSIS masaüstü paketleyici hazırdır (`desktop/` klasörü).
 
 1. **Sunucu adresini kontrol edin:** `desktop/build-config.json` içindeki `serverUrl` değerini kendi canlı adresinize göre düzenleyin (varsayılan: `https://mini-discord-byvz.onrender.com`).
 2. **`.exe` dosyasını üretin:**
-   - **GitHub Actions ile (Windows bilgisayar gerekmez):** Depoyu GitHub'a gönderdikten sonra **Actions → Build Windows Desktop App (.exe) → Run workflow** adımını çalıştırın veya `desktop-v1.0.0` şeklinde bir etiket (tag) push edin. Derlenen `Mini-Discord-Setup.exe` dosyası Artifacts veya GitHub Releases altında hazır olur.
+   - **GitHub Actions ile (Windows bilgisayar gerekmez):** Depoyu GitHub'a gönderdikten sonra **Actions → Build Windows Desktop App (.exe) → Run workflow** adımını çalıştırın veya `desktop-v1.0.0` şeklinde bir etiket (tag) push edin. Derlenen `Duman-Setup.exe` dosyası Artifacts veya GitHub Releases altında hazır olur.
    - **Windows bilgisayarda yerelde:**
      ```bash
      cd desktop
      npm install
      npm run dist
      ```
-     Çıktı dosyası: `desktop/dist/Mini-Discord-Setup.exe`
+     Çıktı dosyası: `desktop/dist/Duman-Setup.exe`
 3. **İndirme bağlantısını giriş ekranına bağlayın (en sağlıklı yöntem):**
-   - `Mini-Discord-Setup.exe` dosyasını **GitHub Releases**'e veya **Supabase Storage** (public bucket) içine yükleyin *(veritabanı tablolarına büyük ikili dosya kaydetmek yerine Storage / Release bağlantısı kullanmanız önerilir)*.
+   - `Duman-Setup.exe` dosyasını **GitHub Releases**'e veya **Supabase Storage** (public bucket) içine yükleyin *(veritabanı tablolarına büyük ikili dosya kaydetmek yerine Storage / Release bağlantısı kullanmanız önerilir)*.
    - Render panelinde **Environment** sekmesine şu değişkeni ekleyin:
      ```
-     DESKTOP_EXE_URL=https://.../Mini-Discord-Setup.exe
+     DESKTOP_EXE_URL=https://.../Duman-Setup.exe
      ```
    - **GitHub deponuz Private (gizli) ise başkaları linkten indiremez!** İki çözümden birini seçin:
      - **Kolay çözüm:** Dosyayı **Supabase Storage** (public bucket) içine yükleyip public URL'yi `DESKTOP_EXE_URL` olarak kullanın *(ya da GitHub deponuzu Public yapın)*.
      - **Repo gizli kalsın istiyorsanız:** GitHub'da yalnızca o repo için **Contents: Read-only** izinli bir fine-grained token üretip Render'a `GITHUB_TOKEN` olarak ekleyin; `/api/download-desktop` dosyayı sizin token'ınızla sunucu üzerinden herkese güvenli şekilde indirir (token istemciye gönderilmez).
-   - *(Alternatif olarak dosyayı doğrudan sunucu içinde `desktop-release/Mini-Discord-Setup.exe` veya `public/downloads/Mini-Discord-Setup.exe` konumuna koyarsanız da `/api/download-desktop` otomatik olarak sunar.)*
+   - *(Alternatif olarak dosyayı doğrudan sunucu içinde `desktop-release/Duman-Setup.exe` veya `public/downloads/Duman-Setup.exe` konumuna koyarsanız da `/api/download-desktop` otomatik olarak sunar.)*
    - Bu ayardan sonra giriş ekranındaki **Windows (.exe) indir** düğmesi kullanıcıları doğrudan gerçek kurulum dosyasına ulaştırır.
 4. **Otomatik güncelleme yayınlamak için:**
    - Yeni sürüm çıkarırken `desktop/package.json` içindeki `version` değerini artırın (örn. `1.0.1`), `.exe` dosyasını yeniden derleyip yükleyin ve isterseniz Render ortam değişkenlerine `DESKTOP_LATEST_VERSION=1.0.1` ile `DESKTOP_RELEASE_NOTES=...` ekleyin.

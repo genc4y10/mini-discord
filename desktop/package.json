@@ -1,9 +1,9 @@
 {
   "name": "mini-discord-desktop",
-  "version": "1.0.0",
-  "description": "Mini Discord masaustu uygulamasi (Windows .exe)",
+  "version": "1.0.1",
+  "description": "Duman",
   "main": "main.js",
-  "author": "Mini Discord",
+  "author": "Duman",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
@@ -15,7 +15,7 @@
   },
   "build": {
     "appId": "com.minidiscord.desktop",
-    "productName": "Mini Discord",
+    "productName": "Duman",
     "directories": {
       "output": "dist"
     },
@@ -45,11 +45,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Mini Discord",
-      "uninstallDisplayName": "Mini Discord",
+      "shortcutName": "Duman",
+      "uninstallDisplayName": "Duman",
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true,
-      "artifactName": "Mini-Discord-Setup.exe"
+      "artifactName": "Duman-Setup.exe"
     }
   }
 }

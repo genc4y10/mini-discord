@@ -4,7 +4,6 @@ import {
   Hash,
   Volume2,
   Plus,
-  MessageSquare,
   Settings,
   LogOut,
   Trash2,
@@ -97,6 +96,7 @@ export default function App() {
   const [micError, setMicError] = useState('');
   const [mySocketId, setMySocketId] = useState('');
   const [peerStates, setPeerStates] = useState<Record<string, RTCPeerConnectionState>>({});
+  const [speakingSocketIds, setSpeakingSocketIds] = useState<string[]>([]);
   const [turnConfigured, setTurnConfigured] = useState(false);
   const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
   const [remoteScreenStreams, setRemoteScreenStreams] = useState<Record<string, MediaStream>>({});
@@ -187,6 +187,14 @@ export default function App() {
     Map<string, { source: MediaStreamAudioSourceNode; gain: GainNode }>
   >(new Map());
   const lastSpeakingAtRef = useRef(0);
+  const speakingLastAtRef = useRef<Map<string, number>>(new Map());
+  const localMicAnalyserRef = useRef<{
+    source: MediaStreamAudioSourceNode;
+    analyser: AnalyserNode;
+    data: Uint8Array<ArrayBuffer>;
+    streamId: string;
+  } | null>(null);
+  const mySocketIdRef = useRef('');
   const mutedRef = useRef(false);
   const deafenedRef = useRef(false);
   const audioSettingsRef = useRef<AudioSettings>(audioSettings);
@@ -221,6 +229,10 @@ export default function App() {
   useEffect(() => {
     mutedRef.current = muted;
   }, [muted]);
+
+  useEffect(() => {
+    mySocketIdRef.current = mySocketId;
+  }, [mySocketId]);
 
   useEffect(() => {
     deafenedRef.current = deafened;
@@ -418,6 +430,13 @@ export default function App() {
     } catch {
       // Ignore disconnect errors
     }
+    try {
+      localMicAnalyserRef.current?.source.disconnect();
+      localMicAnalyserRef.current?.analyser.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    localMicAnalyserRef.current = null;
     micSourceRef.current = null;
     micGainNodeRef.current = null;
     micDestRef.current = null;
@@ -1436,9 +1455,26 @@ export default function App() {
       .finally(() => setLoadingMessages(false));
 
     return () => {
-      socketRef.current?.emit('channel:leave', selectedChannelId);
+      if (selectedChannelId !== activeVoiceChannelIdRef.current) {
+        socketRef.current?.emit('channel:leave', selectedChannelId);
+      }
     };
   }, [token, selectedChannelId]);
+
+  // Join and load messages for the active voice channel so inline voice chat works in real time
+  useEffect(() => {
+    if (!token || !activeVoiceChannelId) return;
+    socketRef.current?.emit('channel:join', activeVoiceChannelId);
+    apiFetch<{ messages: Message[] }>(`/api/channels/${activeVoiceChannelId}/messages`, { token })
+      .then((res) => {
+        setMessagesByChannel((prev) => ({ ...prev, [activeVoiceChannelId]: res.messages }));
+      })
+      .catch(() => undefined);
+
+    return () => {
+      socketRef.current?.emit('channel:leave', activeVoiceChannelId);
+    };
+  }, [token, activeVoiceChannelId]);
 
   const currentServer = servers.find((s) => s.id === selectedServerId) ?? null;
   const activeDm =
@@ -1499,7 +1535,7 @@ export default function App() {
       try {
         nav.mediaSession.metadata = new MediaMetadata({
           title: activeVoiceChannel.name,
-          artist: 'Mini Discord',
+          artist: 'Duman',
           album: 'Sesli Lobi',
         });
         nav.mediaSession.playbackState = 'playing';
@@ -1725,14 +1761,108 @@ export default function App() {
     }
   }, []);
 
-  // Voice-priority auto-ducking: lower remote screen-share audio whenever someone speaks
+  // Live speaking detection (local mic + all remote peers) and voice-priority auto-ducking
   useEffect(() => {
-    if (!activeVoiceChannelId) return;
+    if (!activeVoiceChannelId) {
+      speakingLastAtRef.current.clear();
+      setSpeakingSocketIds((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
+    const computeRms = (analyser: AnalyserNode, data: Uint8Array<ArrayBuffer>): number => {
+      analyser.getByteTimeDomainData(data);
+      let sumSq = 0;
+      for (let i = 0; i < data.length; i += 1) {
+        const normalized = (data[i] - 128) / 128;
+        sumSq += normalized * normalized;
+      }
+      return Math.sqrt(sumSq / data.length);
+    };
+
     const interval = window.setInterval(() => {
       const ctx = audioCtxRef.current;
-      if (!ctx || ctx.state === 'closed') return;
-      if (remoteScreenAudioNodesRef.current.size === 0) return;
+      const nowMs = Date.now();
+      const speakingMap = speakingLastAtRef.current;
+      let anyRemoteSpeaking = false;
 
+      if (ctx && ctx.state === 'running') {
+        // 1. Local mic speaking detection (connects only to AnalyserNode, never destination -> zero echo)
+        const rawMic = rawMicStreamRef.current;
+        const hasLiveMic = Boolean(rawMic && rawMic.getAudioTracks().some((t) => t.readyState === 'live'));
+        if (hasLiveMic && rawMic) {
+          if (!localMicAnalyserRef.current || localMicAnalyserRef.current.streamId !== rawMic.id) {
+            try {
+              localMicAnalyserRef.current?.source.disconnect();
+              localMicAnalyserRef.current?.analyser.disconnect();
+            } catch {
+              // Ignore
+            }
+            try {
+              const source = ctx.createMediaStreamSource(rawMic);
+              const analyser = ctx.createAnalyser();
+              analyser.fftSize = 256;
+              source.connect(analyser);
+              localMicAnalyserRef.current = {
+                source,
+                analyser,
+                data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
+                streamId: rawMic.id,
+              };
+            } catch {
+              localMicAnalyserRef.current = null;
+            }
+          }
+
+          const mySid = mySocketIdRef.current;
+          if (localMicAnalyserRef.current && mySid && !mutedRef.current && !deafenedRef.current) {
+            const rms = computeRms(localMicAnalyserRef.current.analyser, localMicAnalyserRef.current.data);
+            if (rms > 0.02) {
+              speakingMap.set(mySid, nowMs);
+            }
+          }
+        } else if (localMicAnalyserRef.current) {
+          try {
+            localMicAnalyserRef.current.source.disconnect();
+            localMicAnalyserRef.current.analyser.disconnect();
+          } catch {
+            // Ignore
+          }
+          localMicAnalyserRef.current = null;
+        }
+
+        // 2. Remote participants speaking detection
+        if (!deafenedRef.current) {
+          for (const [sid, node] of remoteVoiceNodesRef.current.entries()) {
+            const rms = computeRms(node.analyser, node.data);
+            if (rms > 0.018) {
+              speakingMap.set(sid, nowMs);
+              anyRemoteSpeaking = true;
+            }
+          }
+        }
+      }
+
+      // Hold speaking highlight for 350ms so glow doesn't flicker between words
+      const activeIds: string[] = [];
+      for (const [sid, lastAt] of Array.from(speakingMap.entries())) {
+        if (nowMs - lastAt < 350) {
+          activeIds.push(sid);
+        } else {
+          speakingMap.delete(sid);
+        }
+      }
+      activeIds.sort();
+      setSpeakingSocketIds((prev) => {
+        if (prev.length === activeIds.length && prev.every((id, idx) => id === activeIds[idx])) {
+          return prev;
+        }
+        return activeIds;
+      });
+
+      // 3. Voice-priority auto-ducking for remote screen-share audio
+      if (!ctx || ctx.state === 'closed' || remoteScreenAudioNodesRef.current.size === 0) {
+        return;
+      }
       const settings = audioSettingsRef.current;
       if (deafenedRef.current) {
         for (const node of remoteScreenAudioNodesRef.current.values()) {
@@ -1740,26 +1870,7 @@ export default function App() {
         }
         return;
       }
-
-      let someoneSpeaking = false;
-      if (settings.duckScreenAudio) {
-        for (const node of remoteVoiceNodesRef.current.values()) {
-          node.analyser.getByteTimeDomainData(node.data);
-          let sumSq = 0;
-          for (let i = 0; i < node.data.length; i += 1) {
-            const normalized = (node.data[i] - 128) / 128;
-            sumSq += normalized * normalized;
-          }
-          const rms = Math.sqrt(sumSq / node.data.length);
-          if (rms > 0.018) {
-            someoneSpeaking = true;
-            break;
-          }
-        }
-      }
-
-      const nowMs = Date.now();
-      if (someoneSpeaking) {
+      if (settings.duckScreenAudio && anyRemoteSpeaking) {
         lastSpeakingAtRef.current = nowMs;
       }
       const shouldDuck = settings.duckScreenAudio && nowMs - lastSpeakingAtRef.current < 700;
@@ -1772,7 +1883,10 @@ export default function App() {
       }
     }, 100);
 
-    return () => window.clearInterval(interval);
+    return () => {
+      window.clearInterval(interval);
+      speakingLastAtRef.current.clear();
+    };
   }, [activeVoiceChannelId]);
 
   // Period (.) hotkey to toggle microphone mute while in a voice channel (ignored in text inputs)
@@ -2051,10 +2165,12 @@ export default function App() {
   if (checkingSession) {
     return (
       <div className="min-h-dvh h-dvh w-full bg-[#111318] text-[#9AA4B8] flex flex-col items-center justify-center gap-3">
-        <div className="w-9 h-9 rounded-xl bg-[#4F6BF6] flex items-center justify-center">
-          <MessageSquare className="w-5 h-5 text-white" />
-        </div>
-        <span className="text-xs">Oturum kontrol ediliyor...</span>
+        <img
+          src="/duman-logo.png"
+          alt="Duman"
+          className="w-11 h-11 rounded-xl shadow-[0_0_20px_rgba(52,211,153,0.28)] animate-pulse"
+        />
+        <span className="text-xs">Duman başlatılıyor...</span>
       </div>
     );
   }
@@ -2089,6 +2205,13 @@ export default function App() {
         .map(([, name]) => name)
     : [];
 
+  const voiceMessages = activeVoiceChannel ? messagesByChannel[activeVoiceChannel.id] ?? [] : [];
+  const voiceTypingNames = activeVoiceChannel
+    ? Object.entries(typingByChannel[activeVoiceChannel.id] ?? {})
+        .filter(([uid]) => uid !== user.id)
+        .map(([, name]) => name)
+    : [];
+
   const sidebarContent = (
     <div className="flex h-full">
       {/* Server Rail */}
@@ -2107,14 +2230,14 @@ export default function App() {
               setSelectedChannelId(null);
             }
           }}
-          title="Özel Mesajlar"
-          className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all shrink-0 ${
+          title="Duman — Özel Mesajlar"
+          className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all shrink-0 overflow-hidden ${
             viewMode === 'dm'
-              ? 'bg-[#4F6BF6] text-white rounded-xl'
-              : 'bg-[#1D212B] text-[#B7C0D1] hover:bg-[#2A303E] hover:text-white'
+              ? 'ring-2 ring-emerald-400/80 shadow-[0_0_16px_rgba(52,211,153,0.35)] rounded-xl'
+              : 'hover:ring-2 hover:ring-[#4F6BF6]/60'
           }`}
         >
-          <MessageSquare className="w-5 h-5" />
+          <img src="/duman-logo.png" alt="Duman" className="w-11 h-11 object-cover" />
         </button>
 
         <div className="w-7 h-px bg-[#2B313E] my-1 shrink-0" />
@@ -2356,15 +2479,35 @@ export default function App() {
                         </div>
                         {participants.length > 0 && (
                           <div className="ml-6 mt-1 mb-1.5 space-y-1">
-                            {participants.map((p) => (
-                              <div key={p.socketId} className="flex items-center gap-2 px-2 py-0.5 text-xs text-[#CBD3E1]">
-                                <Avatar name={p.displayName} color={p.color} size="xs" />
-                                <span className="truncate flex-1">{p.displayName}</span>
-                                {p.screenSharing && (
-                                  <MonitorUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                                )}
-                              </div>
-                            ))}
+                            {participants.map((p) => {
+                              const isSpeaking =
+                                !p.muted && !p.reconnecting && speakingSocketIds.includes(p.socketId);
+                              return (
+                                <div key={p.socketId} className="flex items-center gap-2 px-2 py-0.5 text-xs text-[#CBD3E1]">
+                                  <div
+                                    className={`rounded-full shrink-0 transition-all duration-150 ${
+                                      isSpeaking
+                                        ? 'ring-2 ring-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.8)]'
+                                        : ''
+                                    }`}
+                                  >
+                                    <Avatar name={p.displayName} color={p.color} size="xs" />
+                                  </div>
+                                  <span
+                                    className={`truncate flex-1 rounded px-1.5 py-0.5 transition-all duration-150 ${
+                                      isSpeaking
+                                        ? 'text-emerald-100 bg-emerald-500/15 ring-1 ring-emerald-400/70 shadow-[0_0_10px_rgba(52,211,153,0.45)] font-medium'
+                                        : ''
+                                    }`}
+                                  >
+                                    {p.displayName}
+                                  </span>
+                                  {p.screenSharing && (
+                                    <MonitorUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -2483,6 +2626,32 @@ export default function App() {
             turnConfigured={turnConfigured}
             mySocketId={mySocketId}
             peerStates={peerStates}
+            speakingSocketIds={speakingSocketIds}
+            chatMessages={voiceMessages}
+            chatTypingNames={voiceTypingNames}
+            currentUserId={user.id}
+            onSendChatMessage={async (content) => {
+              const targetId = activeVoiceChannel.id;
+              const res = await apiFetch<{ message: Message }>(
+                `/api/channels/${targetId}/messages`,
+                {
+                  method: 'POST',
+                  token,
+                  body: JSON.stringify({ content }),
+                }
+              );
+              setMessagesByChannel((prev) => {
+                const list = prev[targetId] ?? [];
+                if (list.some((item) => item.id === res.message.id)) return prev;
+                return { ...prev, [targetId]: [...list, res.message] };
+              });
+            }}
+            onChatTyping={(isTyping) => {
+              socketRef.current?.emit(
+                isTyping ? 'typing:start' : 'typing:stop',
+                activeVoiceChannel.id
+              );
+            }}
             onReconnectVoice={() => void reconnectVoice()}
             onToggleMute={toggleMute}
             onToggleDeafen={toggleDeafen}

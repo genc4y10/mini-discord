@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Mic,
   MicOff,
@@ -19,9 +19,12 @@ import {
   SlidersHorizontal,
   Users,
   RefreshCw,
+  MessageSquare,
+  Send,
+  X,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
-import type { VoiceParticipant } from '../types';
+import type { Message, VoiceParticipant } from '../types';
 
 export interface ScreenShareEntry {
   socketId: string;
@@ -42,6 +45,12 @@ interface VoicePanelProps {
   turnConfigured?: boolean;
   mySocketId?: string;
   peerStates?: Record<string, RTCPeerConnectionState>;
+  speakingSocketIds?: string[];
+  chatMessages?: Message[];
+  chatTypingNames?: string[];
+  currentUserId?: string;
+  onSendChatMessage?: (content: string) => Promise<void>;
+  onChatTyping?: (isTyping: boolean) => void;
   onReconnectVoice?: () => void;
   onToggleMute: () => void;
   onToggleDeafen: () => void;
@@ -162,6 +171,12 @@ export function VoiceStage({
   turnConfigured = false,
   mySocketId = '',
   peerStates = {},
+  speakingSocketIds = [],
+  chatMessages = [],
+  chatTypingNames = [],
+  currentUserId = '',
+  onSendChatMessage,
+  onChatTyping,
   onReconnectVoice,
   onToggleMute,
   onToggleDeafen,
@@ -176,9 +191,89 @@ export function VoiceStage({
   const [isExpanded, setIsExpanded] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [zoomLevel, setZoomLevel] = useState<1 | 1.5 | 2>(1);
+  const [chatOpen, setChatOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [chatInput, setChatInput] = useState('');
+  const [chatSending, setChatSending] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const [seenCount, setSeenCount] = useState(chatMessages.length);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const typingTimerRef = useRef<number | null>(null);
+  const isTypingSentRef = useRef(false);
+  const onChatTypingRef = useRef(onChatTyping);
+  onChatTypingRef.current = onChatTyping;
+
+  const unreadCount = chatOpen ? 0 : Math.max(0, chatMessages.length - seenCount);
+
+  useEffect(() => {
+    if (chatOpen) {
+      setSeenCount(chatMessages.length);
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [chatMessages.length, chatOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (typingTimerRef.current) {
+        window.clearTimeout(typingTimerRef.current);
+      }
+      if (isTypingSentRef.current) {
+        onChatTypingRef.current?.(false);
+      }
+    };
+  }, []);
+
+  async function handleChatSubmit(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = chatInput.trim();
+    if (!trimmed || !onSendChatMessage || chatSending) return;
+    setChatSending(true);
+    setChatError('');
+    try {
+      await onSendChatMessage(trimmed);
+      setChatInput('');
+      if (isTypingSentRef.current) {
+        isTypingSentRef.current = false;
+        onChatTyping?.(false);
+      }
+      if (typingTimerRef.current) {
+        window.clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Mesaj gönderilemedi.');
+    } finally {
+      setChatSending(false);
+    }
+  }
+
+  function handleChatInputChange(value: string) {
+    setChatInput(value);
+    if (!onChatTyping) return;
+    if (value.trim().length > 0) {
+      if (!isTypingSentRef.current) {
+        isTypingSentRef.current = true;
+        onChatTyping(true);
+      }
+      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = window.setTimeout(() => {
+        isTypingSentRef.current = false;
+        onChatTyping(false);
+        typingTimerRef.current = null;
+      }, 2000);
+    } else if (isTypingSentRef.current) {
+      isTypingSentRef.current = false;
+      onChatTyping(false);
+      if (typingTimerRef.current) {
+        window.clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+    }
+  }
 
   const activeShare =
     screenShares.find((s) => s.socketId === selectedShareId) ?? screenShares[0] ?? null;
@@ -319,6 +414,30 @@ export function VoiceStage({
                 <RefreshCw className="w-4 h-4" />
               </button>
             )}
+            {onSendChatMessage && (
+              <button
+                type="button"
+                onClick={() => {
+                  setChatOpen((v) => !v);
+                  setSeenCount(chatMessages.length);
+                }}
+                title="Sesli oda sohbetini aç / gizle"
+                aria-label="Sesli oda sohbetini aç / gizle"
+                className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  chatOpen
+                    ? 'bg-[#4F6BF6]/20 text-white border border-[#4F6BF6]/40'
+                    : 'text-[#9AA4B8] hover:text-white hover:bg-[#252A35]'
+                }`}
+              >
+                <MessageSquare className="w-4 h-4" />
+                <span className="hidden sm:inline">Sohbet</span>
+                {unreadCount > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-[#4F6BF6] text-white rounded-full leading-none">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </button>
+            )}
             {onToggleMembers && (
               <button
                 type="button"
@@ -338,13 +457,14 @@ export function VoiceStage({
         </header>
       )}
 
-      <div
-        className={`flex-1 flex flex-col items-center ${
-          isTheater
-            ? 'p-0 overflow-hidden'
-            : 'overflow-y-auto px-4 sm:px-6 pt-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] justify-center gap-5'
-        }`}
-      >
+      <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        <div
+          className={`flex-1 min-w-0 flex flex-col items-center ${
+            isTheater
+              ? 'p-0 overflow-hidden'
+              : 'overflow-y-auto px-4 sm:px-6 pt-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] justify-center gap-5'
+          }`}
+        >
         {micError && !isTheater && (
           <div className="max-w-lg w-full px-4 py-3 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl text-center">
             {micError}
@@ -645,28 +765,56 @@ export function VoiceStage({
               const isPeerFailed = connState === 'failed' || connState === 'disconnected';
               const isPeerConnecting =
                 !isSelf && (connState === 'new' || connState === 'connecting');
+              const isSpeaking =
+                !isPeerFailed &&
+                !p.reconnecting &&
+                !p.muted &&
+                speakingSocketIds.includes(p.socketId);
               return (
               <div
                 key={p.socketId}
-                className={`flex items-center justify-center bg-[#171A21] border rounded-2xl ${
-                  isPeerFailed
-                    ? 'border-red-500/45'
-                    : p.reconnecting
-                      ? 'border-amber-500/40 opacity-80'
-                      : p.screenSharing
-                        ? 'border-emerald-500/40'
-                        : 'border-[#2B313E]'
+                className={`flex items-center justify-center border rounded-2xl transition-all duration-150 ${
+                  isSpeaking
+                    ? 'bg-[#14251F] border-emerald-400 ring-2 ring-emerald-400/70 shadow-[0_0_26px_rgba(52,211,153,0.45)]'
+                    : isPeerFailed
+                      ? 'bg-[#171A21] border-red-500/45'
+                      : p.reconnecting
+                        ? 'bg-[#171A21] border-amber-500/40 opacity-80'
+                        : p.screenSharing
+                          ? 'bg-[#171A21] border-emerald-500/40'
+                          : 'bg-[#171A21] border-[#2B313E]'
                 } ${activeShare ? 'flex-row gap-2.5 p-3' : 'flex-col gap-3 p-6'}`}
               >
-                <Avatar name={p.displayName} color={p.color} size={activeShare ? 'sm' : 'lg'} />
+                <div
+                  className={`rounded-full shrink-0 transition-all duration-150 ${
+                    isSpeaking
+                      ? 'ring-3 ring-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.85)] scale-[1.03]'
+                      : ''
+                  }`}
+                >
+                  <Avatar name={p.displayName} color={p.color} size={activeShare ? 'sm' : 'lg'} />
+                </div>
                 <div className={`min-w-0 ${activeShare ? 'text-left' : 'text-center'}`}>
-                  <div className="text-sm font-medium text-white truncate">{p.displayName}</div>
                   <div
-                    className={`text-xs text-[#8F9BB2] mt-0.5 flex items-center gap-1.5 ${
+                    className={`inline-block max-w-full text-sm font-medium truncate rounded-md transition-all duration-150 ${
+                      isSpeaking
+                        ? 'px-2.5 py-0.5 text-emerald-100 bg-emerald-500/20 border border-emerald-400/80 shadow-[0_0_16px_rgba(52,211,153,0.65)]'
+                        : 'text-white border border-transparent px-1'
+                    }`}
+                  >
+                    {p.displayName}
+                  </div>
+                  <div
+                    className={`text-xs text-[#8F9BB2] mt-1 flex items-center gap-1.5 ${
                       activeShare ? 'justify-start' : 'justify-center'
                     }`}
                   >
-                    {isPeerFailed ? (
+                    {isSpeaking ? (
+                      <>
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)] animate-pulse shrink-0" />
+                        <span className="truncate text-emerald-300 font-medium">Konuşuyor</span>
+                      </>
+                    ) : isPeerFailed ? (
                       <>
                         <WifiOff className="w-3.5 h-3.5 text-red-400 shrink-0" />
                         <span className="truncate text-red-300">Bağlantı sorunu</span>
@@ -783,6 +931,115 @@ export function VoiceStage({
               <span>Ayrıl</span>
             </button>
           </div>
+        )}
+        </div>
+
+        {/* Inline Voice Lobby Chat Panel (docked on desktop, overlay drawer on mobile) */}
+        {onSendChatMessage && chatOpen && !isTheater && (
+          <aside className="absolute inset-y-0 right-0 z-30 w-[min(320px,100vw)] lg:static lg:z-auto lg:w-80 xl:w-96 shrink-0 bg-[#151820] border-l border-[#2B313E] flex flex-col shadow-2xl lg:shadow-none">
+            <div className="h-12 shrink-0 px-3.5 border-b border-[#2B313E] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="w-4 h-4 text-[#8BA0FF] shrink-0" />
+                <span className="text-xs font-semibold text-white truncate">Oda sohbeti</span>
+                <span className="text-[11px] text-[#7F8B9F] whitespace-nowrap">
+                  ({chatMessages.length})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChatOpen(false)}
+                aria-label="Sohbeti gizle"
+                title="Sohbeti gizle"
+                className="p-1 text-[#8F9BB2] hover:text-white hover:bg-[#252A35] rounded-md transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-2.5 chat-scroll">
+              {chatMessages.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center px-4 text-xs text-[#7F8B9F]">
+                  <MessageSquare className="w-6 h-6 mb-2 opacity-50" />
+                  <p>Bu sesli odadan ilk mesajı sen gönder.</p>
+                </div>
+              ) : (
+                chatMessages.map((msg) => {
+                  const isMine = currentUserId && msg.authorId === currentUserId;
+                  const time = new Date(msg.createdAt).toLocaleTimeString('tr-TR', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  });
+                  return (
+                    <div key={msg.id} className="flex items-start gap-2 group">
+                      <Avatar name={msg.authorName} color={msg.authorColor} size="xs" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline gap-1.5">
+                          <span
+                            className={`text-xs font-medium truncate ${
+                              isMine ? 'text-[#A5B4FC]' : 'text-white'
+                            }`}
+                          >
+                            {msg.authorName}
+                          </span>
+                          <span className="text-[10px] text-[#6D778B] shrink-0">{time}</span>
+                        </div>
+                        {msg.content && (
+                          <p className="text-xs text-[#D5DCE8] break-words whitespace-pre-wrap leading-relaxed">
+                            {msg.content}
+                          </p>
+                        )}
+                        {msg.attachment && (
+                          <a
+                            href={msg.attachment.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-block mt-1 text-[11px] text-[#8BA0FF] hover:underline truncate max-w-full"
+                          >
+                            {msg.attachment.name}
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            {chatTypingNames.length > 0 && (
+              <div className="px-3 pb-1 text-[11px] text-[#8F9BB2] truncate">
+                {chatTypingNames.join(', ')} yazıyor...
+              </div>
+            )}
+
+            {chatError && (
+              <div className="mx-3 mb-1.5 px-2.5 py-1.5 text-[11px] text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg">
+                {chatError}
+              </div>
+            )}
+
+            <form
+              onSubmit={(e) => void handleChatSubmit(e)}
+              className="p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-[#2B313E] flex items-center gap-2 shrink-0"
+            >
+              <input
+                type="text"
+                maxLength={2000}
+                value={chatInput}
+                onChange={(e) => handleChatInputChange(e.target.value)}
+                placeholder={`${channelName} odasına yaz...`}
+                className="flex-1 min-w-0 px-3 py-2 text-xs bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#6D778B] focus:outline-none focus:border-[#4F6BF6]"
+              />
+              <button
+                type="submit"
+                disabled={chatSending || !chatInput.trim()}
+                aria-label="Mesaj gönder"
+                className="p-2 rounded-lg bg-[#4F6BF6] hover:bg-[#425CE0] disabled:opacity-50 text-white transition-colors shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          </aside>
         )}
       </div>
     </div>

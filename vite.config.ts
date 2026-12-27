@@ -12,11 +12,11 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['icon.svg', 'duman-logo.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Mini Discord',
-          short_name: 'MiniDiscord',
+          name: 'Duman',
+          short_name: 'Duman',
           description: 'Anlık mesajlaşma, sunucu ve kanal yönetimi, dosya paylaşımı, ekran paylaşımı ve sesli odalar.',
           theme_color: '#111318',
           background_color: '#111318',
