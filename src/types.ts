@@ -78,6 +78,7 @@ export interface VoiceParticipant {
   muted: boolean;
   deafened: boolean;
   screenSharing?: boolean;
+  screenStreamId?: string | null;
   reconnecting?: boolean;
 }
 
@@ -85,7 +86,13 @@ export interface HealthInfo {
   status: string;
   livekitConfigured: boolean;
   livekitUrl: string | null;
+  turnConfigured?: boolean;
   desktopExeAvailable?: boolean;
+}
+
+export interface IceServersResponse {
+  iceServers: RTCIceServer[];
+  turnConfigured: boolean;
 }
 
 export interface CallInvite {

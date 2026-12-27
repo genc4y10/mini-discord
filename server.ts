@@ -32,6 +32,42 @@ const LIVEKIT_API_KEY = (process.env.LIVEKIT_API_KEY || '').trim();
 const LIVEKIT_API_SECRET = (process.env.LIVEKIT_API_SECRET || '').trim();
 const LIVEKIT_CONFIGURED = Boolean(LIVEKIT_URL && LIVEKIT_API_KEY && LIVEKIT_API_SECRET);
 
+const DEFAULT_STUN_SERVERS = [
+  'stun:stun.l.google.com:19302',
+  'stun:stun1.l.google.com:19302',
+  'stun:stun2.l.google.com:19302',
+  'stun:global.stun.twilio.com:3478',
+];
+
+function getIceServersConfig(): { iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }>; turnConfigured: boolean } {
+  const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+    { urls: DEFAULT_STUN_SERVERS },
+  ];
+
+  const rawTurnUrls = (process.env.TURN_URLS || process.env.TURN_URL || '').trim();
+  const turnUsername = (process.env.TURN_USERNAME || '').trim();
+  const turnCredential = (process.env.TURN_CREDENTIAL || '').trim();
+  let turnConfigured = false;
+
+  if (rawTurnUrls) {
+    const urls = rawTurnUrls
+      .split(',')
+      .map((u) => u.trim())
+      .filter((u) => /^turns?:\/\//i.test(u) || /^turns?:/i.test(u));
+    if (urls.length > 0) {
+      const entry: { urls: string[]; username?: string; credential?: string } = { urls };
+      if (turnUsername) entry.username = turnUsername;
+      if (turnCredential) entry.credential = turnCredential;
+      iceServers.push(entry);
+      turnConfigured = true;
+    }
+  }
+
+  return { iceServers, turnConfigured };
+}
+
+const VOICE_RECONNECT_GRACE_MS = 25_000;
+
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_PATH = path.resolve(DATA_DIR, 'db.json');
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
@@ -990,6 +1026,7 @@ interface VoiceMemberState {
   muted: boolean;
   deafened: boolean;
   screenSharing: boolean;
+  screenStreamId?: string | null;
   reconnecting?: boolean;
 }
 
@@ -1010,6 +1047,7 @@ interface ActiveCall {
 
 const onlineUsers = new Map<string, Set<string>>(); // userId -> socketIds
 const voiceRooms = new Map<string, Map<string, VoiceMemberState>>(); // channelId -> socketId -> state
+const voiceReconnectTimers = new Map<string, NodeJS.Timeout>(); // socketId -> ghost cleanup timer
 const activeCalls = new Map<string, ActiveCall>(); // callId -> active call
 
 function emitToUser(targetUserId: string, event: string, payload: unknown): void {
@@ -1064,11 +1102,20 @@ function broadcastPresence(): void {
   io.emit('presence:update', { onlineUserIds: getOnlineUserIds() });
 }
 
+function clearVoiceReconnectTimer(socketId: string): void {
+  const timer = voiceReconnectTimers.get(socketId);
+  if (timer) {
+    clearTimeout(timer);
+    voiceReconnectTimers.delete(socketId);
+  }
+}
+
 function removeUserStaleEntriesFromAllRooms(userId: string, keepSocketId?: string): void {
   for (const [channelId, members] of voiceRooms.entries()) {
     let changed = false;
     for (const [sid, state] of Array.from(members.entries())) {
       if (state.userId === userId && sid !== keepSocketId) {
+        clearVoiceReconnectTimer(sid);
         members.delete(sid);
         changed = true;
         io.to(`voice:${channelId}`).emit('voice:peer-left', { socketId: sid });
@@ -1087,6 +1134,7 @@ function removeUserStaleEntriesFromAllRooms(userId: string, keepSocketId?: strin
 }
 
 function removeSocketFromVoice(socket: Socket, immediate = true): void {
+  clearVoiceReconnectTimer(socket.id);
   for (const [channelId, members] of voiceRooms.entries()) {
     const state = members.get(socket.id);
     if (!state) continue;
@@ -1104,13 +1152,31 @@ function removeSocketFromVoice(socket: Socket, immediate = true): void {
       });
       socket.to(`voice:${channelId}`).emit('voice:peer-left', { socketId: socket.id });
     } else {
-      // Never remove a user on unexpected socket drop (e.g., locked phone screen or background tab).
-      // Also do NOT emit voice:peer-left so ongoing WebRTC P2P audio stays alive uninterrupted.
+      // Brief grace period on unexpected socket drop (e.g., locked phone screen or Wi-Fi flap).
+      // Remove ghost entry cleanly if the client does not rejoin within VOICE_RECONNECT_GRACE_MS.
       state.reconnecting = true;
       io.emit('voice:update', {
         channelId,
         participants: Array.from(members.values()),
       });
+      const droppedSocketId = socket.id;
+      const timer = setTimeout(() => {
+        voiceReconnectTimers.delete(droppedSocketId);
+        const room = voiceRooms.get(channelId);
+        if (!room) return;
+        const current = room.get(droppedSocketId);
+        if (!current || !current.reconnecting) return;
+        room.delete(droppedSocketId);
+        if (room.size === 0) {
+          voiceRooms.delete(channelId);
+        }
+        io.to(`voice:${channelId}`).emit('voice:peer-left', { socketId: droppedSocketId });
+        io.emit('voice:update', {
+          channelId,
+          participants: Array.from(room.values()),
+        });
+      }, VOICE_RECONNECT_GRACE_MS);
+      voiceReconnectTimers.set(droppedSocketId, timer);
     }
   }
 }
@@ -1194,7 +1260,7 @@ io.on('connection', (socket) => {
   });
 
   // Built-in WebRTC voice room signaling (works without external LiveKit server)
-  socket.on('voice:join', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown; screenSharing?: unknown }) => {
+  socket.on('voice:join', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown; screenSharing?: unknown; screenStreamId?: unknown }) => {
     const channelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
     const channel = db.channels.find((c) => c.id === channelId && c.type === 'voice');
     const currentUser = db.users.find((u) => u.id === userId);
@@ -1209,7 +1275,13 @@ io.on('connection', (socket) => {
       voiceRooms.set(channelId, room);
     }
 
-    const existingPeers = Array.from(room.values()).filter((p) => !p.reconnecting && p.socketId !== socket.id);
+    const screenSharing = Boolean(payload?.screenSharing);
+    const screenStreamId =
+      screenSharing && typeof payload?.screenStreamId === 'string'
+        ? payload.screenStreamId.slice(0, 128)
+        : null;
+
+    const existingPeers = Array.from(room.values()).filter((p) => p.socketId !== socket.id);
     const memberState: VoiceMemberState = {
       socketId: socket.id,
       userId,
@@ -1217,7 +1289,8 @@ io.on('connection', (socket) => {
       color: currentUser.color,
       muted: Boolean(payload?.muted),
       deafened: Boolean(payload?.deafened),
-      screenSharing: Boolean(payload?.screenSharing),
+      screenSharing,
+      screenStreamId,
       reconnecting: false,
     };
     room.set(socket.id, memberState);
@@ -1227,18 +1300,40 @@ io.on('connection', (socket) => {
     io.emit('voice:update', { channelId, participants: Array.from(room.values()) });
   });
 
-  socket.on('voice:leave', () => {
-    removeSocketFromVoice(socket, true);
-  });
-
-  socket.on('voice:state', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown; screenSharing?: unknown }) => {
+  socket.on('voice:sync-peers', (payload: { channelId?: unknown }) => {
     const channelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
     const room = voiceRooms.get(channelId);
     const state = room?.get(socket.id);
     if (!room || !state) return;
+    clearVoiceReconnectTimer(socket.id);
+    state.reconnecting = false;
+    const existingPeers = Array.from(room.values()).filter((p) => p.socketId !== socket.id);
+    socket.emit('voice:peers', { channelId, peers: existingPeers });
+  });
+
+  socket.on('voice:leave', () => {
+    removeSocketFromVoice(socket, true);
+  });
+
+  socket.on('voice:state', (payload: { channelId?: unknown; muted?: unknown; deafened?: unknown; screenSharing?: unknown; screenStreamId?: unknown }) => {
+    const channelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
+    const room = voiceRooms.get(channelId);
+    const state = room?.get(socket.id);
+    if (!room || !state) return;
+    clearVoiceReconnectTimer(socket.id);
     if (typeof payload?.muted === 'boolean') state.muted = payload.muted;
     if (typeof payload?.deafened === 'boolean') state.deafened = payload.deafened;
-    if (typeof payload?.screenSharing === 'boolean') state.screenSharing = payload.screenSharing;
+    if (typeof payload?.screenSharing === 'boolean') {
+      state.screenSharing = payload.screenSharing;
+      if (!payload.screenSharing) {
+        state.screenStreamId = null;
+      }
+    }
+    if (payload?.screenStreamId === null) {
+      state.screenStreamId = null;
+    } else if (typeof payload?.screenStreamId === 'string') {
+      state.screenStreamId = payload.screenStreamId.slice(0, 128);
+    }
     state.reconnecting = false;
     io.emit('voice:update', { channelId, participants: Array.from(room.values()) });
   });
@@ -1246,12 +1341,15 @@ io.on('connection', (socket) => {
   socket.on('voice:signal', (payload: { channelId?: unknown; targetSocketId?: unknown; signal?: unknown }) => {
     const channelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
     const targetSocketId = typeof payload?.targetSocketId === 'string' ? payload.targetSocketId : '';
+    if (!targetSocketId || targetSocketId === socket.id) return;
     const room = voiceRooms.get(channelId);
     if (!room || !room.has(socket.id) || !room.has(targetSocketId)) return;
+    const signal = payload?.signal;
+    if (!signal || typeof signal !== 'object') return;
     io.to(targetSocketId).emit('voice:signal', {
       channelId,
       fromSocketId: socket.id,
-      signal: payload?.signal,
+      signal,
     });
   });
 
@@ -1544,9 +1642,15 @@ app.get('/api/health', (_req, res) => {
     uptime: Math.floor(process.uptime()),
     livekitConfigured: LIVEKIT_CONFIGURED,
     livekitUrl: LIVEKIT_CONFIGURED ? LIVEKIT_URL : null,
+    turnConfigured: getIceServersConfig().turnConfigured,
     database: SUPABASE_CONFIGURED ? (supabaseReady ? 'supabase' : 'supabase-pending') : 'local',
     desktopExeAvailable: Boolean(getValidatedDesktopExeUrl() || findLocalDesktopExe()),
   });
+});
+
+app.get('/api/voice/ice-servers', requireAuth, (_req: AuthedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(getIceServersConfig());
 });
 
 function normalizeSemver(raw: string): string | null {

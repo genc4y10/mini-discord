@@ -16,6 +16,9 @@ Bu proje **yerelde**, **Render.com** üzerinde ve **Docker / VPS (`docker-compos
 | `LIVEKIT_URL` | LiveKit ses sunucusu adresi | Hayır (yoksa dahili WebRTC P2P çalışır) | `wss://projeniz.livekit.cloud` |
 | `LIVEKIT_API_KEY` | LiveKit API anahtarı | Hayır | LiveKit panelinden alınır |
 | `LIVEKIT_API_SECRET` | LiveKit gizli anahtarı | Hayır | LiveKit panelinden alınır |
+| `TURN_URLS` | 3-4+ kişide farklı ağlar/CGNAT için TURN sunucu adresleri | Önerilir | Örn: `turn:...,turns:...` (Metered/Cloudflare/coturn) |
+| `TURN_USERNAME` | TURN kullanıcı adı | `TURN_URLS` varsa | TURN sağlayıcınızdan alınır |
+| `TURN_CREDENTIAL` | TURN şifresi | `TURN_URLS` varsa | TURN sağlayıcınızdan alınır |
 | `DESKTOP_EXE_URL` | Windows `.exe` kurulum dosyasının HTTPS adresi | Hayır (exe indirmeyi açmak için gerekir) | GitHub Releases veya Supabase Storage bağlantısı |
 
 > **Güvenlik notu:** `SUPABASE_SERVICE_ROLE_KEY` yalnızca sunucu (`server.ts`) tarafında kullanılır. Asla `VITE_` önekiyle eklemeyin veya GitHub'a yüklemeyin.
@@ -73,10 +76,11 @@ Bu proje **yerelde**, **Render.com** üzerinde ve **Docker / VPS (`docker-compos
 
 ---
 
-## 4. Ekran Paylaşımı Hakkında
+## 4. Ekran Paylaşımı ve Çoklu Sesli Oda Hakkında
 
 - Bir sesli kanala katıldıktan sonra alt veya orta kontrol çubuğundaki **Ekran paylaş** düğmesine basarak tüm ekranınızı, bir pencereyi veya tarayıcı sekmesini paylaşabilirsiniz.
 - Ekran paylaşımı masaüstü tarayıcılarda (Chrome, Edge, Firefox, Safari) ve HTTPS (Render/production) veya `localhost` üzerinde çalışır.
+- 3–4+ kişi farklı ev interneti / mobil hat (CGNAT) üzerinden konuşurken bazıları birbirini duyamazsa, Render ortam değişkenlerine `TURN_URLS`, `TURN_USERNAME` ve `TURN_CREDENTIAL` (ör. ücretsiz katmanlı bir TURN sağlayıcısı) ekleyip yeniden başlatın; `/api/voice/ice-servers` bu bilgileri otomatik olarak tüm katılımcılara iletir.
 
 ---
 

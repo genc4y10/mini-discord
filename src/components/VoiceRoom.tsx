@@ -18,6 +18,7 @@ import {
   WifiOff,
   SlidersHorizontal,
   Users,
+  RefreshCw,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import type { VoiceParticipant } from '../types';
@@ -38,6 +39,10 @@ interface VoicePanelProps {
   screenShares: ScreenShareEntry[];
   micError: string;
   livekitConfigured: boolean;
+  turnConfigured?: boolean;
+  mySocketId?: string;
+  peerStates?: Record<string, RTCPeerConnectionState>;
+  onReconnectVoice?: () => void;
   onToggleMute: () => void;
   onToggleDeafen: () => void;
   onToggleScreenShare: () => void;
@@ -154,6 +159,10 @@ export function VoiceStage({
   screenShares,
   micError,
   livekitConfigured,
+  turnConfigured = false,
+  mySocketId = '',
+  peerStates = {},
+  onReconnectVoice,
   onToggleMute,
   onToggleDeafen,
   onToggleScreenShare,
@@ -263,6 +272,13 @@ export function VoiceStage({
   // Unified expanded theater + native fullscreen layout so controls always re-align cleanly
   const isTheater = Boolean(activeShare && (isExpanded || isFullscreen));
 
+  const remoteParticipants = mySocketId
+    ? participants.filter((p) => p.socketId !== mySocketId)
+    : [];
+  const hasFailedPeer = remoteParticipants.some(
+    (p) => peerStates[p.socketId] === 'failed' || peerStates[p.socketId] === 'disconnected'
+  );
+
   return (
     <div className="flex flex-col h-full min-w-0 flex-1 bg-[#1E222B]">
       {!isTheater && (
@@ -279,7 +295,7 @@ export function VoiceStage({
             <Volume2 className="w-5 h-5 text-emerald-400 shrink-0" />
             <h1 className="text-[15px] font-semibold text-white truncate">{channelName}</h1>
             <span className="hidden sm:inline text-xs text-[#7F8B9F] border-l border-[#2B313E] pl-3 whitespace-nowrap">
-              {participants.length} kişi · {livekitConfigured ? 'LiveKit' : 'WebRTC P2P'}
+              {participants.length} kişi · {livekitConfigured ? 'LiveKit' : turnConfigured ? 'WebRTC + TURN' : 'WebRTC P2P'}
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -292,6 +308,17 @@ export function VoiceStage({
             <span className="sm:hidden text-xs text-[#7F8B9F] whitespace-nowrap">
               {participants.length} kişi
             </span>
+            {onReconnectVoice && (
+              <button
+                type="button"
+                onClick={onReconnectVoice}
+                title="Sesi yeniden bağla"
+                aria-label="Sesi yeniden bağla"
+                className="p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            )}
             {onToggleMembers && (
               <button
                 type="button"
@@ -321,6 +348,27 @@ export function VoiceStage({
         {micError && !isTheater && (
           <div className="max-w-lg w-full px-4 py-3 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl text-center">
             {micError}
+          </div>
+        )}
+
+        {hasFailedPeer && !isTheater && (
+          <div className="max-w-lg w-full px-4 py-3 text-xs text-red-200 bg-red-500/10 border border-red-500/30 rounded-xl flex flex-col sm:flex-row items-center justify-between gap-2.5 text-center sm:text-left">
+            <span>
+              Bazı katılımcılarla doğrudan ses bağlantısı kurulamadı.
+              {!turnConfigured && !livekitConfigured
+                ? ' Farklı ağ / mobil internet için sunucuda TURN veya LiveKit ayarı gerekebilir.'
+                : ''}
+            </span>
+            {onReconnectVoice && (
+              <button
+                type="button"
+                onClick={onReconnectVoice}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-white font-medium whitespace-nowrap transition-colors shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Yeniden bağlan</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -591,15 +639,23 @@ export function VoiceStage({
                 : 'max-w-3xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
             }`}
           >
-            {participants.map((p) => (
+            {participants.map((p) => {
+              const isSelf = Boolean(mySocketId && p.socketId === mySocketId);
+              const connState = isSelf ? 'connected' : peerStates[p.socketId];
+              const isPeerFailed = connState === 'failed' || connState === 'disconnected';
+              const isPeerConnecting =
+                !isSelf && (connState === 'new' || connState === 'connecting');
+              return (
               <div
                 key={p.socketId}
                 className={`flex items-center justify-center bg-[#171A21] border rounded-2xl ${
-                  p.reconnecting
-                    ? 'border-amber-500/40 opacity-80'
-                    : p.screenSharing
-                      ? 'border-emerald-500/40'
-                      : 'border-[#2B313E]'
+                  isPeerFailed
+                    ? 'border-red-500/45'
+                    : p.reconnecting
+                      ? 'border-amber-500/40 opacity-80'
+                      : p.screenSharing
+                        ? 'border-emerald-500/40'
+                        : 'border-[#2B313E]'
                 } ${activeShare ? 'flex-row gap-2.5 p-3' : 'flex-col gap-3 p-6'}`}
               >
                 <Avatar name={p.displayName} color={p.color} size={activeShare ? 'sm' : 'lg'} />
@@ -610,7 +666,17 @@ export function VoiceStage({
                       activeShare ? 'justify-start' : 'justify-center'
                     }`}
                   >
-                    {p.reconnecting ? (
+                    {isPeerFailed ? (
+                      <>
+                        <WifiOff className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                        <span className="truncate text-red-300">Bağlantı sorunu</span>
+                      </>
+                    ) : isPeerConnecting ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+                        <span className="truncate text-amber-200">Bağlanıyor...</span>
+                      </>
+                    ) : p.reconnecting ? (
                       <>
                         <WifiOff className="w-3.5 h-3.5 text-emerald-400/80 shrink-0" />
                         <span className="truncate text-[#CBD3E1]">Arka planda</span>
@@ -639,7 +705,8 @@ export function VoiceStage({
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
