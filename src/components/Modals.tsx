@@ -16,6 +16,7 @@ interface DesktopUpdateCheckResult {
   updateAvailable?: boolean;
   downloadAvailable?: boolean;
   notes?: string;
+  source?: string;
   error?: string;
 }
 
@@ -417,6 +418,7 @@ export function ProfileModal({
 
   const [currentVersion, setCurrentVersion] = useState<string>('');
   const [latestServerVersion, setLatestServerVersion] = useState<string>('');
+  const [latestSource, setLatestSource] = useState<string>('');
   const [updateState, setUpdateState] = useState<
     'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'installing' | 'error'
   >('idle');
@@ -441,9 +443,10 @@ export function ProfileModal({
 
     fetch('/api/desktop/latest-version', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { version?: string; downloadAvailable?: boolean; notes?: string } | null) => {
+      .then((data: { version?: string; downloadAvailable?: boolean; notes?: string; source?: string } | null) => {
         if (!active || !data || typeof data.version !== 'string') return;
         setLatestServerVersion(data.version);
+        if (typeof data.source === 'string') setLatestSource(data.source);
         setUpdateInfo({
           latestVersion: data.version,
           downloadAvailable: Boolean(data.downloadAvailable),
@@ -486,6 +489,7 @@ export function ProfileModal({
         const res = await desktopApp.checkForUpdates();
         if (res.currentVersion) setCurrentVersion(res.currentVersion);
         if (res.latestVersion) setLatestServerVersion(res.latestVersion);
+        if (typeof res.source === 'string') setLatestSource(res.source);
         if (res.error) {
           setUpdateState('error');
           setUpdateMessage(res.error);
@@ -705,6 +709,11 @@ export function ProfileModal({
             <p className="text-[11px] text-[#7D879C] leading-relaxed">
               Sohbet ve ses yenilikleri sunucudan otomatik gelir. Yeni masaüstü sürümü çıktığında kurulum penceresi açmadan mevcut Duman’ın üzerine sessizce kurulur ve uygulama yeniden açılır.
             </p>
+            {latestSource === 'desktop-package' && (
+              <div className="px-3 py-2 text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg leading-relaxed">
+                Sunucu şu an GitHub’daki en son sürüm bilgisini alamadı (yedek sürüm gösteriliyor). Render ortamında <span className="font-mono">DESKTOP_EXE_URL</span> ve varsa eski <span className="font-mono">GITHUB_TOKEN</span> ayarlarını kontrol edin.
+              </div>
+            )}
 
             {updateState !== 'idle' && updateState !== 'checking' && (
               <div

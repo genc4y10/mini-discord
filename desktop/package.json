@@ -1,6 +1,6 @@
 {
   "name": "duman-desktop",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Duman masaustu uygulamasi (Windows .exe)",
   "main": "main.js",
   "author": "Duman",
