@@ -12,7 +12,7 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const { token, headers, body, ...rest } = options;
   const mergedHeaders: Record<string, string> = {
-    'X-Requested-With': 'mini-discord',
+    'X-Requested-With': 'duman',
     ...(headers as Record<string, string>),
   };
 

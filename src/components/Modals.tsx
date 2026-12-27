@@ -670,81 +670,83 @@ export function ProfileModal({
       </form>
 
       <div className="mt-5 pt-5 border-t border-[#2B313E] space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h3 className="text-sm font-medium text-white">Uygulama &amp; Güncellemeler</h3>
-            <p className="text-xs text-[#8D96A8]">
-              {isElectron
-                ? `Yüklü: v${currentVersion || '...'}${latestServerVersion ? ` • Güncel: v${latestServerVersion}` : ''}`
-                : latestServerVersion
-                ? `Web uygulaması • Masaüstü sürüm: v${latestServerVersion}`
-                : 'Web uygulaması'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleCheckUpdates}
-            disabled={isCheckingOrBusy}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#222733] hover:bg-[#2C3242] disabled:opacity-60 text-white border border-[#323A4B] rounded-lg transition-colors shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${updateState === 'checking' ? 'animate-spin' : ''}`} />
-            <span>{updateState === 'checking' ? 'Kontrol ediliyor...' : 'Güncellemeleri kontrol et'}</span>
-          </button>
-        </div>
-
-        {updateState !== 'idle' && updateState !== 'checking' && (
-          <div
-            className={`p-3 rounded-lg border text-xs space-y-2.5 ${
-              updateState === 'error'
-                ? 'bg-red-500/10 border-red-500/30 text-red-200'
-                : updateState === 'available' || updateState === 'downloading' || updateState === 'installing'
-                ? 'bg-[#4F6BF6]/10 border-[#4F6BF6]/30 text-[#DCE3FF]'
-                : 'bg-[#111318] border-[#2B313E] text-[#B7C0D1]'
-            }`}
-          >
-            {updateMessage && <p className="leading-relaxed">{updateMessage}</p>}
-
-            {updateInfo?.notes && updateState === 'available' && (
-              <p className="text-[11px] text-[#B7C0D1] whitespace-pre-line line-clamp-4">
-                {updateInfo.notes}
-              </p>
-            )}
-
-            {(updateState === 'downloading' || updateState === 'installing') && (
-              <div className="space-y-1">
-                <div className="w-full h-1.5 bg-[#1E232F] rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-[#4F6BF6] transition-all duration-200"
-                    style={{ width: `${updateProgress}%` }}
-                  />
-                </div>
-                <div className="flex justify-between text-[11px] text-[#8D96A8]">
-                  <span>{updateState === 'installing' ? 'Kuruluyor...' : 'İndiriliyor'}</span>
-                  <span>%{updateProgress}</span>
-                </div>
+        {isElectron ? (
+          <>
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-medium text-white">Uygulama &amp; Güncellemeler</h3>
+                <p className="text-xs text-[#8D96A8]">
+                  {`Yüklü: v${currentVersion || '...'}${latestServerVersion ? ` • Güncel: v${latestServerVersion}` : ''}`}
+                </p>
               </div>
-            )}
-
-            {isElectron && updateState === 'available' && updateInfo?.downloadAvailable && (
               <button
                 type="button"
-                onClick={handleInstallUpdate}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#4F6BF6] hover:bg-[#425CE0] text-white rounded-lg transition-colors"
+                onClick={handleCheckUpdates}
+                disabled={isCheckingOrBusy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#222733] hover:bg-[#2C3242] disabled:opacity-60 text-white border border-[#323A4B] rounded-lg transition-colors shrink-0"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>İndir ve otomatik kur</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${updateState === 'checking' ? 'animate-spin' : ''}`} />
+                <span>{updateState === 'checking' ? 'Kontrol ediliyor...' : 'Güncellemeleri kontrol et'}</span>
               </button>
-            )}
+            </div>
 
-            {!isElectron && updateInfo?.downloadAvailable && updateState === 'up-to-date' && (
-              <a
-                href="/api/download-desktop"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8BA0FF] hover:text-[#B0BEFF] transition-colors"
+            {updateState !== 'idle' && updateState !== 'checking' && (
+              <div
+                className={`p-3 rounded-lg border text-xs space-y-2.5 ${
+                  updateState === 'error'
+                    ? 'bg-red-500/10 border-red-500/30 text-red-200'
+                    : updateState === 'available' || updateState === 'downloading' || updateState === 'installing'
+                    ? 'bg-[#4F6BF6]/10 border-[#4F6BF6]/30 text-[#DCE3FF]'
+                    : 'bg-[#111318] border-[#2B313E] text-[#B7C0D1]'
+                }`}
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Windows (.exe) indir (v{updateInfo.latestVersion})</span>
-              </a>
+                {updateMessage && <p className="leading-relaxed">{updateMessage}</p>}
+
+                {updateInfo?.notes && updateState === 'available' && (
+                  <p className="text-[11px] text-[#B7C0D1] whitespace-pre-line line-clamp-4">
+                    {updateInfo.notes}
+                  </p>
+                )}
+
+                {(updateState === 'downloading' || updateState === 'installing') && (
+                  <div className="space-y-1">
+                    <div className="w-full h-1.5 bg-[#1E232F] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#4F6BF6] transition-all duration-200"
+                        style={{ width: `${updateProgress}%` }}
+                      />
+                    </div>
+                    <div className="flex justify-between text-[11px] text-[#8D96A8]">
+                      <span>{updateState === 'installing' ? 'Kuruluyor...' : 'İndiriliyor'}</span>
+                      <span>%{updateProgress}</span>
+                    </div>
+                  </div>
+                )}
+
+                {updateState === 'available' && updateInfo?.downloadAvailable && (
+                  <button
+                    type="button"
+                    onClick={handleInstallUpdate}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#4F6BF6] hover:bg-[#425CE0] text-white rounded-lg transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>İndir ve otomatik kur</span>
+                  </button>
+                )}
+              </div>
             )}
+          </>
+        ) : (
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="text-sm font-medium text-white">Uygulama sürümü</h3>
+              <p className="text-xs text-[#8D96A8]">
+                {latestServerVersion
+                  ? `Duman Web • Güncel sürüm v${latestServerVersion}`
+                  : 'Duman Web • Güncel sürüm'}
+              </p>
+            </div>
+            <span className="text-xs font-medium text-emerald-400 shrink-0">Güncel</span>
           </div>
         )}
       </div>

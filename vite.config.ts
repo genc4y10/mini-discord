@@ -12,7 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'duman-logo.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['favicon.ico', 'icon.svg', 'duman-logo.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
           name: 'Duman',
@@ -46,7 +46,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['mini-discord.zip', 'assets/aistudio/**', 'downloads/**'],
+          globIgnores: ['duman.zip', 'assets/aistudio/**', 'downloads/**'],
           navigateFallbackDenylist: [/^\/api\//, /^\/socket\.io\//, /\.zip$/, /\.exe$/],
           runtimeCaching: [
             {

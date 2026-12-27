@@ -36,7 +36,7 @@ function validateServerUrl(raw) {
 }
 
 function resolveServerUrl() {
-  const fromEnv = validateServerUrl(process.env.MINI_DISCORD_URL);
+  const fromEnv = validateServerUrl(process.env.DUMAN_URL || process.env.MINI_DISCORD_URL);
   if (fromEnv) return fromEnv;
 
   try {
@@ -71,7 +71,10 @@ function isAllowedExternalUrl(targetUrl) {
 
 const SERVER_URL = resolveServerUrl();
 const SERVER_ORIGIN = new URL(SERVER_URL).origin;
-const ICON_PATH = path.join(__dirname, 'icon.png');
+const ICON_PNG_PATH = path.join(__dirname, 'icon.png');
+const ICON_ICO_PATH = path.join(__dirname, 'icon.ico');
+const ICON_PATH =
+  process.platform === 'win32' && fs.existsSync(ICON_ICO_PATH) ? ICON_ICO_PATH : ICON_PNG_PATH;
 const MAIN_PRELOAD = path.join(__dirname, 'main-preload.js');
 const PICKER_HTML = path.join(__dirname, 'picker.html');
 const PICKER_PRELOAD = path.join(__dirname, 'picker-preload.js');
@@ -251,8 +254,12 @@ app.on('second-instance', () => {
 
 function createTray() {
   if (tray) return;
-  const icon = nativeImage.createFromPath(ICON_PATH);
-  tray = new Tray(icon);
+  const rawIcon = nativeImage.createFromPath(ICON_PNG_PATH);
+  const icon =
+    process.platform === 'win32'
+      ? rawIcon.resize({ width: 16, height: 16, quality: 'best' })
+      : rawIcon;
+  tray = new Tray(icon.isEmpty() ? ICON_PATH : icon);
   tray.setToolTip('Duman');
 
   const contextMenu = Menu.buildFromTemplate([
@@ -681,7 +688,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  app.setAppUserModelId('com.minidiscord.desktop');
+  app.setAppUserModelId('com.duman.desktop');
   setupPermissions();
   createTray();
   createWindow();

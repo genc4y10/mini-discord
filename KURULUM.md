@@ -41,7 +41,7 @@ Bu proje **yerelde**, **Render.com** üzerinde ve **Docker / VPS (`docker-compos
 
 ## 2. Yerelde (Bilgisayarınızda) Çalıştırma
 
-1. İndirdiğiniz `mini-discord.zip` dosyasını bir klasöre çıkartın.
+1. İndirdiğiniz `duman.zip` dosyasını bir klasöre çıkartın.
 2. `.env.example` dosyasının adını `.env` olarak kopyalayıp `JWT_SECRET`, `SUPABASE_URL` ve `SUPABASE_SERVICE_ROLE_KEY` değerlerini girin.
    - *(Supabase değerlerini boş bırakırsanız uygulama yerelde geçici olarak `data/db.json` dosyasıyla da çalışır.)*
 3. Terminalde klasörün içine girip kurulum ve başlatma komutlarını çalıştırın:

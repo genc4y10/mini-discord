@@ -864,7 +864,7 @@ function clearSessionCookie(req: Request, res: Response): void {
 }
 
 function hasValidCsrfGuard(req: Request): boolean {
-  if (req.headers['x-requested-with'] === 'mini-discord') return true;
+  if (req.headers['x-requested-with'] === 'duman' || req.headers['x-requested-with'] === 'mini-discord') return true;
   const origin = req.headers.origin;
   const hostHeader = (typeof req.headers['x-forwarded-host'] === 'string'
     ? req.headers['x-forwarded-host'].split(',')[0].trim()
@@ -1484,8 +1484,6 @@ function findLocalDesktopExe(): string | null {
   const candidates = [
     path.resolve(process.cwd(), 'desktop-release', 'Duman-Setup.exe'),
     path.resolve(process.cwd(), 'public', 'downloads', 'Duman-Setup.exe'),
-    path.resolve(process.cwd(), 'desktop-release', 'Mini-Discord-Setup.exe'),
-    path.resolve(process.cwd(), 'public', 'downloads', 'Mini-Discord-Setup.exe'),
   ];
   for (const filePath of candidates) {
     try {
@@ -1577,7 +1575,6 @@ function pickBestExeAsset(
   const pick =
     valid.find((a) => a.name === 'Duman-Setup.exe') ||
     (preferredFilename ? valid.find((a) => a.name === preferredFilename) : undefined) ||
-    valid.find((a) => a.name === 'Mini-Discord-Setup.exe') ||
     valid.find((a) => /setup/i.test(a.name)) ||
     valid[0];
 
@@ -1978,7 +1975,7 @@ app.get('/api/download-desktop', async (_req, res) => {
 });
 
 app.get('/api/download-project', (_req, res) => {
-  const fileName = 'mini-discord.zip';
+  const fileName = 'duman.zip';
   const candidates = [
     path.resolve(process.cwd(), 'public', fileName),
     path.resolve(process.cwd(), 'dist', fileName),

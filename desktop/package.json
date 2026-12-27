@@ -1,5 +1,5 @@
 {
-  "name": "mini-discord-desktop",
+  "name": "duman-desktop",
   "version": "1.0.0",
   "description": "Duman masaustu uygulamasi (Windows .exe)",
   "main": "main.js",
@@ -14,7 +14,7 @@
     "electron-builder": "^26.0.12"
   },
   "build": {
-    "appId": "com.minidiscord.desktop",
+    "appId": "com.duman.desktop",
     "productName": "Duman",
     "directories": {
       "output": "dist"
@@ -26,6 +26,7 @@
       "picker-preload.js",
       "build-config.json",
       "icon.png",
+      "icon.ico",
       "package.json"
     ],
     "win": {
@@ -37,7 +38,7 @@
           ]
         }
       ],
-      "icon": "icon.png"
+      "icon": "icon.ico"
     },
     "nsis": {
       "oneClick": false,
@@ -47,6 +48,9 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Duman",
       "uninstallDisplayName": "Duman",
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico",
+      "installerHeaderIcon": "icon.ico",
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true,
       "artifactName": "Duman-Setup.exe"
