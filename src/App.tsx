@@ -102,7 +102,9 @@ export default function App() {
   const [remoteScreenStreams, setRemoteScreenStreams] = useState<Record<string, MediaStream>>({});
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => {
     try {
-      const saved = localStorage.getItem('md_audio_settings');
+      const saved =
+        localStorage.getItem('duman_audio_settings') ||
+        localStorage.getItem('md_audio_settings');
       if (saved) {
         const parsed = JSON.parse(saved) as Partial<AudioSettings>;
         return {
@@ -120,6 +122,8 @@ export default function App() {
               : 0.45,
           duckScreenAudio:
             typeof parsed.duckScreenAudio === 'boolean' ? parsed.duckScreenAudio : true,
+          inputDeviceId: typeof parsed.inputDeviceId === 'string' ? parsed.inputDeviceId : '',
+          outputDeviceId: typeof parsed.outputDeviceId === 'string' ? parsed.outputDeviceId : '',
         };
       }
     } catch {
@@ -130,6 +134,8 @@ export default function App() {
       incomingVolume: 1,
       screenShareVolume: 0.45,
       duckScreenAudio: true,
+      inputDeviceId: '',
+      outputDeviceId: '',
     };
   });
 
@@ -203,6 +209,33 @@ export default function App() {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const keepAliveOscRef = useRef<OscillatorNode | null>(null);
 
+  const activeInputDeviceIdRef = useRef<string>('');
+
+  const getMicAudioConstraints = useCallback((deviceId?: string): MediaTrackConstraints => {
+    return {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+    };
+  }, []);
+
+  const applyOutputDeviceSink = useCallback((deviceId: string) => {
+    const sinkId = deviceId || 'default';
+    for (const audio of remoteAudiosRef.current.values()) {
+      const sinkEl = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+      if (typeof sinkEl.setSinkId === 'function') {
+        void sinkEl.setSinkId(sinkId).catch(() => {
+          void sinkEl.setSinkId?.('').catch(() => undefined);
+        });
+      }
+    }
+    const ctx = audioCtxRef.current as (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | null;
+    if (ctx && ctx.state !== 'closed' && typeof ctx.setSinkId === 'function') {
+      void ctx.setSinkId(sinkId === 'default' ? '' : sinkId).catch(() => undefined);
+    }
+  }, []);
+
   const syncAudioElementRouting = useCallback(() => {
     const ctxRunning = audioCtxRef.current?.state === 'running';
     const settings = audioSettingsRef.current;
@@ -224,7 +257,8 @@ export default function App() {
         void audio.play().catch(() => undefined);
       }
     }
-  }, []);
+    applyOutputDeviceSink(settings.outputDeviceId);
+  }, [applyOutputDeviceSink]);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -258,7 +292,7 @@ export default function App() {
   useEffect(() => {
     audioSettingsRef.current = audioSettings;
     try {
-      localStorage.setItem('md_audio_settings', JSON.stringify(audioSettings));
+      localStorage.setItem('duman_audio_settings', JSON.stringify(audioSettings));
     } catch {
       // Ignore storage access errors
     }
@@ -645,6 +679,51 @@ export default function App() {
     }
   }, [audioSettings.outgoingVolume, buildProcessedMicStream, replaceLocalAudioTrackOnPeers]);
 
+  // Switch active microphone device live while in a voice lobby
+  useEffect(() => {
+    const channelId = activeVoiceChannelIdRef.current;
+    if (!channelId) {
+      activeInputDeviceIdRef.current = audioSettings.inputDeviceId;
+      return;
+    }
+    if (activeInputDeviceIdRef.current === audioSettings.inputDeviceId) return;
+    activeInputDeviceIdRef.current = audioSettings.inputDeviceId;
+
+    let cancelled = false;
+    void navigator.mediaDevices
+      .getUserMedia({ audio: getMicAudioConstraints(audioSettings.inputDeviceId) })
+      .then((fresh) => {
+        if (cancelled || activeVoiceChannelIdRef.current !== channelId) {
+          for (const t of fresh.getTracks()) t.stop();
+          return;
+        }
+        const prevRaw = rawMicStreamRef.current;
+        rawMicStreamRef.current = fresh;
+        for (const t of fresh.getAudioTracks()) {
+          t.enabled = !mutedRef.current;
+        }
+        const processed = buildProcessedMicStream(fresh);
+        for (const t of processed.getAudioTracks()) {
+          t.enabled = !mutedRef.current;
+        }
+        localStreamRef.current = processed;
+        const newTrack = processed.getAudioTracks()[0];
+        if (newTrack) {
+          replaceLocalAudioTrackOnPeers(newTrack, channelId);
+        }
+        if (prevRaw && prevRaw !== fresh) {
+          for (const t of prevRaw.getTracks()) t.stop();
+        }
+      })
+      .catch(() => {
+        setMicError('Seçilen mikrofon açılamadı. Cihaz bağlantısını ve izinleri kontrol edin.');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [audioSettings.inputDeviceId, buildProcessedMicStream, getMicAudioConstraints, replaceLocalAudioTrackOnPeers]);
+
   const cleanupSinglePeer = useCallback(
     (targetSocketId: string) => {
       const meta = peerMetaRef.current.get(targetSocketId);
@@ -988,11 +1067,7 @@ export default function App() {
       if (hasLiveRaw) return;
       try {
         const freshRaw = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+          audio: getMicAudioConstraints(audioSettingsRef.current.inputDeviceId),
         });
         rawMicStreamRef.current = freshRaw;
         for (const track of freshRaw.getAudioTracks()) {
@@ -1576,12 +1651,10 @@ export default function App() {
     startBackgroundAudioKeepAlive();
     await fetchIceServers(token);
     try {
+      const selectedInput = audioSettingsRef.current.inputDeviceId;
+      activeInputDeviceIdRef.current = selectedInput;
       const rawStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
+        audio: getMicAudioConstraints(selectedInput),
       });
       rawMicStreamRef.current = rawStream;
       const attachRecovery = (src: MediaStream) => {
@@ -1591,11 +1664,7 @@ export default function App() {
             if (activeVoiceChannelIdRef.current === channel.id) {
               void navigator.mediaDevices
                 .getUserMedia({
-                  audio: {
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true,
-                  },
+                  audio: getMicAudioConstraints(audioSettingsRef.current.inputDeviceId),
                 })
                 .then((fresh) => {
                   rawMicStreamRef.current = fresh;
@@ -1645,11 +1714,7 @@ export default function App() {
     if (!rawMicStreamRef.current || !rawMicStreamRef.current.getAudioTracks().some((t) => t.readyState === 'live')) {
       try {
         const fresh = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+          audio: getMicAudioConstraints(audioSettingsRef.current.inputDeviceId),
         });
         rawMicStreamRef.current = fresh;
         const processed = buildProcessedMicStream(fresh);

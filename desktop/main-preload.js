@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('desktopApp', {
   isElectron: true,
   notifyIncomingCall: (payload) => ipcRenderer.send('call:notify', payload),
   focusWindow: () => ipcRenderer.send('app:focus'),
+  reloadApp: () => ipcRenderer.send('app:reload'),
   getVersion: () => ipcRenderer.invoke('update:get-version'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   downloadAndInstallUpdate: () => ipcRenderer.invoke('update:install'),

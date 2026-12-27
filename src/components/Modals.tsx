@@ -21,6 +21,7 @@ interface DesktopUpdateCheckResult {
 
 interface DesktopAppBridge {
   isElectron?: boolean;
+  reloadApp?: () => void;
   getVersion?: () => Promise<string>;
   checkForUpdates?: () => Promise<DesktopUpdateCheckResult>;
   downloadAndInstallUpdate?: () => Promise<{ ok: boolean; error?: string }>;
@@ -672,23 +673,38 @@ export function ProfileModal({
       <div className="mt-5 pt-5 border-t border-[#2B313E] space-y-3">
         {isElectron ? (
           <>
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex items-start justify-between gap-3 flex-wrap">
               <div className="min-w-0">
                 <h3 className="text-sm font-medium text-white">Uygulama &amp; Güncellemeler</h3>
                 <p className="text-xs text-[#8D96A8]">
                   {`Yüklü: v${currentVersion || '...'}${latestServerVersion ? ` • Güncel: v${latestServerVersion}` : ''}`}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleCheckUpdates}
-                disabled={isCheckingOrBusy}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#222733] hover:bg-[#2C3242] disabled:opacity-60 text-white border border-[#323A4B] rounded-lg transition-colors shrink-0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${updateState === 'checking' ? 'animate-spin' : ''}`} />
-                <span>{updateState === 'checking' ? 'Kontrol ediliyor...' : 'Güncellemeleri kontrol et'}</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {desktopApp?.reloadApp && (
+                  <button
+                    type="button"
+                    onClick={() => desktopApp.reloadApp?.()}
+                    disabled={isCheckingOrBusy}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[#1B1F29] hover:bg-[#252B39] disabled:opacity-60 text-[#CBD3E1] border border-[#2C3344] rounded-lg transition-colors"
+                  >
+                    <span>Arayüzü yenile</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCheckUpdates}
+                  disabled={isCheckingOrBusy}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#222733] hover:bg-[#2C3242] disabled:opacity-60 text-white border border-[#323A4B] rounded-lg transition-colors shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${updateState === 'checking' ? 'animate-spin' : ''}`} />
+                  <span>{updateState === 'checking' ? 'Kontrol ediliyor...' : 'Güncellemeleri kontrol et'}</span>
+                </button>
+              </div>
             </div>
+            <p className="text-[11px] text-[#7D879C] leading-relaxed">
+              Sohbet ve ses yenilikleri sunucudan otomatik gelir. Yeni masaüstü sürümü çıktığında kurulum penceresi açmadan mevcut Duman’ın üzerine sessizce kurulur ve uygulama yeniden açılır.
+            </p>
 
             {updateState !== 'idle' && updateState !== 'checking' && (
               <div

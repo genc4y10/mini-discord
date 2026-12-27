@@ -1,6 +1,6 @@
 {
   "name": "duman-desktop",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "description": "Duman masaustu uygulamasi (Windows .exe)",
   "main": "main.js",
   "author": "Duman",
@@ -30,6 +30,7 @@
       "package.json"
     ],
     "win": {
+      "executableName": "Duman",
       "target": [
         {
           "target": "nsis",

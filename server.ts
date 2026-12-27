@@ -1664,7 +1664,7 @@ async function fetchLatestGitHubRelease(
 
 async function streamGitHubAsset(
   assetApiUrl: string,
-  downloadFilename: string,
+  _downloadFilename: string,
   githubToken: string,
   res: Response
 ): Promise<boolean> {
@@ -1699,10 +1699,9 @@ async function streamGitHubAsset(
     return true;
   }
 
-  const safeName = downloadFilename.toLowerCase().endsWith('.exe') ? path.basename(downloadFilename) : 'Duman-Setup.exe';
   const contentLength = downloadRes.headers.get('content-length');
   res.setHeader('Content-Type', 'application/octet-stream');
-  res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+  res.setHeader('Content-Disposition', 'attachment; filename="Duman-Setup.exe"');
   if (contentLength) {
     res.setHeader('Content-Length', contentLength);
   }

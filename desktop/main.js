@@ -488,6 +488,7 @@ function createWindow() {
 
   ipcMain.removeAllListeners('call:notify');
   ipcMain.removeAllListeners('app:focus');
+  ipcMain.removeAllListeners('app:reload');
   ipcMain.removeHandler('update:get-version');
   ipcMain.removeHandler('update:check');
   ipcMain.removeHandler('update:install');
@@ -611,6 +612,11 @@ function createWindow() {
     if (!mainWindow.isVisible()) mainWindow.show();
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
+  });
+
+  ipcMain.on('app:reload', (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    mainWindow.webContents.reloadIgnoringCache();
   });
 
   ipcMain.on('call:notify', (event, payload) => {
