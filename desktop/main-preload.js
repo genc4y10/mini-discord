@@ -1,0 +1,16 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('desktopApp', {
+  isElectron: true,
+  notifyIncomingCall: (payload) => ipcRenderer.send('call:notify', payload),
+  focusWindow: () => ipcRenderer.send('app:focus'),
+  getVersion: () => ipcRenderer.invoke('update:get-version'),
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  downloadAndInstallUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateProgress: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('update:progress', handler);
+    return () => ipcRenderer.removeListener('update:progress', handler);
+  },
+});

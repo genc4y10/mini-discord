@@ -1,6 +1,35 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
-import { X, Copy, Check, RefreshCw, Hash, Volume2 } from 'lucide-react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { X, Copy, Check, RefreshCw, Hash, Volume2, Download } from 'lucide-react';
 import type { ServerSummary, UserProfile } from '../types';
+
+interface DesktopUpdateProgress {
+  phase: 'downloading' | 'installing' | 'error';
+  percent?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  message?: string;
+}
+
+interface DesktopUpdateCheckResult {
+  currentVersion?: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
+  downloadAvailable?: boolean;
+  notes?: string;
+  error?: string;
+}
+
+interface DesktopAppBridge {
+  isElectron?: boolean;
+  getVersion?: () => Promise<string>;
+  checkForUpdates?: () => Promise<DesktopUpdateCheckResult>;
+  downloadAndInstallUpdate?: () => Promise<{ ok: boolean; error?: string }>;
+  onUpdateProgress?: (cb: (data: DesktopUpdateProgress) => void) => () => void;
+}
+
+function getDesktopAppBridge(): DesktopAppBridge | undefined {
+  return (window as Window & { desktopApp?: DesktopAppBridge }).desktopApp;
+}
 
 function ModalFrame({
   title,
@@ -382,6 +411,143 @@ export function ProfileModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const desktopApp = getDesktopAppBridge();
+  const isElectron = Boolean(desktopApp?.isElectron && desktopApp?.checkForUpdates);
+
+  const [currentVersion, setCurrentVersion] = useState<string>('');
+  const [updateState, setUpdateState] = useState<
+    'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'installing' | 'error'
+  >('idle');
+  const [updateInfo, setUpdateInfo] = useState<{
+    latestVersion: string;
+    downloadAvailable: boolean;
+    notes?: string;
+  } | null>(null);
+  const [updateProgress, setUpdateProgress] = useState(0);
+  const [updateMessage, setUpdateMessage] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    if (isElectron && desktopApp?.getVersion) {
+      desktopApp
+        .getVersion()
+        .then((v) => {
+          if (active && typeof v === 'string') setCurrentVersion(v);
+        })
+        .catch(() => {});
+    }
+    if (!isElectron || !desktopApp?.onUpdateProgress) return () => { active = false; };
+
+    const unsubscribe = desktopApp.onUpdateProgress((data) => {
+      if (!active || !data) return;
+      if (data.phase === 'downloading') {
+        setUpdateState('downloading');
+        setUpdateProgress(typeof data.percent === 'number' ? Math.max(0, Math.min(100, data.percent)) : 0);
+        setUpdateMessage('Yeni sürüm indiriliyor...');
+      } else if (data.phase === 'installing') {
+        setUpdateState('installing');
+        setUpdateProgress(100);
+        setUpdateMessage('Kurulum başlatılıyor, uygulama yeniden açılacak...');
+      } else if (data.phase === 'error') {
+        setUpdateState('error');
+        setUpdateMessage(data.message || 'Güncelleme indirilemedi.');
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [isElectron]);
+
+  async function handleCheckUpdates() {
+    setUpdateState('checking');
+    setUpdateMessage('');
+    setUpdateProgress(0);
+
+    if (isElectron && desktopApp?.checkForUpdates) {
+      try {
+        const res = await desktopApp.checkForUpdates();
+        if (res.currentVersion) setCurrentVersion(res.currentVersion);
+        if (res.error) {
+          setUpdateState('error');
+          setUpdateMessage(res.error);
+          return;
+        }
+        const latestVersion = res.latestVersion || res.currentVersion || '1.0.0';
+        const downloadAvailable = Boolean(res.downloadAvailable);
+        setUpdateInfo({
+          latestVersion,
+          downloadAvailable,
+          notes: res.notes,
+        });
+        if (res.updateAvailable) {
+          setUpdateState('available');
+          setUpdateMessage(
+            downloadAvailable
+              ? `Yeni sürüm hazır: v${latestVersion}`
+              : `v${latestVersion} yayınlandı ancak indirme dosyası henüz tanımlanmamış.`
+          );
+        } else {
+          setUpdateState('up-to-date');
+          setUpdateMessage(`Güncel sürümü kullanıyorsunuz (v${res.currentVersion || latestVersion}).`);
+        }
+      } catch (err) {
+        setUpdateState('error');
+        setUpdateMessage(err instanceof Error ? err.message : 'Güncelleme kontrol edilemedi.');
+      }
+      return;
+    }
+
+    // Web / PWA: trigger service worker update check and query latest desktop release
+    try {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker
+          .getRegistration()
+          .then((reg) => reg?.update())
+          .catch(() => {});
+      }
+      const res = await fetch('/api/desktop/latest-version', { cache: 'no-store' });
+      if (!res.ok) {
+        throw new Error('Sürüm bilgisi alınamadı.');
+      }
+      const data = (await res.json()) as {
+        version?: string;
+        downloadAvailable?: boolean;
+        notes?: string;
+      };
+      const latestVersion = data.version || '1.0.0';
+      const downloadAvailable = Boolean(data.downloadAvailable);
+      setUpdateInfo({
+        latestVersion,
+        downloadAvailable,
+        notes: data.notes,
+      });
+      if (downloadAvailable) {
+        setUpdateState('up-to-date');
+        setUpdateMessage(`Web uygulaması güncel. Masaüstü sürüm: v${latestVersion}`);
+      } else {
+        setUpdateState('up-to-date');
+        setUpdateMessage('Web uygulaması güncel.');
+      }
+    } catch (err) {
+      setUpdateState('error');
+      setUpdateMessage(err instanceof Error ? err.message : 'Güncelleme kontrol edilemedi.');
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (!desktopApp?.downloadAndInstallUpdate) return;
+    setUpdateState('downloading');
+    setUpdateProgress(0);
+    setUpdateMessage('Yeni sürüm indiriliyor...');
+    const res = await desktopApp.downloadAndInstallUpdate();
+    if (!res.ok) {
+      setUpdateState('error');
+      setUpdateMessage(res.error || 'Güncelleme kurulumu başlatılamadı.');
+    }
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError('');
@@ -400,6 +566,9 @@ export function ProfileModal({
       setBusy(false);
     }
   }
+
+  const isCheckingOrBusy =
+    updateState === 'checking' || updateState === 'downloading' || updateState === 'installing';
 
   return (
     <ModalFrame title="Profil ayarları" subtitle={`@${user.username}`} onClose={onClose}>
@@ -482,6 +651,84 @@ export function ProfileModal({
           </button>
         </div>
       </form>
+
+      <div className="mt-5 pt-5 border-t border-[#2B313E] space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-medium text-white">Uygulama &amp; Güncellemeler</h3>
+            <p className="text-xs text-[#8D96A8]">
+              {isElectron
+                ? `Masaüstü sürüm v${currentVersion || '...'}`
+                : 'Web uygulaması'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleCheckUpdates}
+            disabled={isCheckingOrBusy}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#222733] hover:bg-[#2C3242] disabled:opacity-60 text-white border border-[#323A4B] rounded-lg transition-colors shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${updateState === 'checking' ? 'animate-spin' : ''}`} />
+            <span>{updateState === 'checking' ? 'Kontrol ediliyor...' : 'Güncellemeleri kontrol et'}</span>
+          </button>
+        </div>
+
+        {updateState !== 'idle' && updateState !== 'checking' && (
+          <div
+            className={`p-3 rounded-lg border text-xs space-y-2.5 ${
+              updateState === 'error'
+                ? 'bg-red-500/10 border-red-500/30 text-red-200'
+                : updateState === 'available' || updateState === 'downloading' || updateState === 'installing'
+                ? 'bg-[#4F6BF6]/10 border-[#4F6BF6]/30 text-[#DCE3FF]'
+                : 'bg-[#111318] border-[#2B313E] text-[#B7C0D1]'
+            }`}
+          >
+            {updateMessage && <p className="leading-relaxed">{updateMessage}</p>}
+
+            {updateInfo?.notes && updateState === 'available' && (
+              <p className="text-[11px] text-[#B7C0D1] whitespace-pre-line line-clamp-4">
+                {updateInfo.notes}
+              </p>
+            )}
+
+            {(updateState === 'downloading' || updateState === 'installing') && (
+              <div className="space-y-1">
+                <div className="w-full h-1.5 bg-[#1E232F] rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#4F6BF6] transition-all duration-200"
+                    style={{ width: `${updateProgress}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-[11px] text-[#8D96A8]">
+                  <span>{updateState === 'installing' ? 'Kuruluyor...' : 'İndiriliyor'}</span>
+                  <span>%{updateProgress}</span>
+                </div>
+              </div>
+            )}
+
+            {isElectron && updateState === 'available' && updateInfo?.downloadAvailable && (
+              <button
+                type="button"
+                onClick={handleInstallUpdate}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#4F6BF6] hover:bg-[#425CE0] text-white rounded-lg transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>İndir ve otomatik kur</span>
+              </button>
+            )}
+
+            {!isElectron && updateInfo?.downloadAvailable && updateState === 'up-to-date' && (
+              <a
+                href="/api/download-desktop"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8BA0FF] hover:text-[#B0BEFF] transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Windows (.exe) indir (v{updateInfo.latestVersion})</span>
+              </a>
+            )}
+          </div>
+        )}
+      </div>
     </ModalFrame>
   );
 }

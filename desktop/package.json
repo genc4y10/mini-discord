@@ -21,6 +21,7 @@
     },
     "files": [
       "main.js",
+      "main-preload.js",
       "picker.html",
       "picker-preload.js",
       "build-config.json",
@@ -40,10 +41,14 @@
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Mini Discord",
+      "uninstallDisplayName": "Mini Discord",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true,
       "artifactName": "Mini-Discord-Setup.exe"
     }
   }

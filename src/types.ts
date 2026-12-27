@@ -87,3 +87,17 @@ export interface HealthInfo {
   livekitUrl: string | null;
   desktopExeAvailable?: boolean;
 }
+
+export interface CallInvite {
+  callId: string;
+  callerUserId: string;
+  callerDisplayName: string;
+  callerColor: string;
+  calleeUserId: string;
+  calleeDisplayName: string;
+  calleeColor: string;
+  channelId: string;
+  channelName: string;
+  serverId: string | null;
+  createdAt: string;
+}

@@ -17,6 +17,7 @@ import {
   ZoomOut,
   WifiOff,
   SlidersHorizontal,
+  Users,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import type { VoiceParticipant } from '../types';
@@ -43,6 +44,8 @@ interface VoicePanelProps {
   onOpenAudioSettings: () => void;
   onLeave: () => void;
   onOpenMobileNav: () => void;
+  showMembers?: boolean;
+  onToggleMembers?: () => void;
 }
 
 export function VoiceBar({
@@ -157,6 +160,8 @@ export function VoiceStage({
   onOpenAudioSettings,
   onLeave,
   onOpenMobileNav,
+  showMembers = false,
+  onToggleMembers,
 }: VoicePanelProps) {
   const [selectedShareId, setSelectedShareId] = useState<string | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
@@ -287,6 +292,21 @@ export function VoiceStage({
             <span className="sm:hidden text-xs text-[#7F8B9F] whitespace-nowrap">
               {participants.length} kişi
             </span>
+            {onToggleMembers && (
+              <button
+                type="button"
+                onClick={onToggleMembers}
+                title="Üyeleri göster / gizle"
+                aria-label="Üyeleri göster / gizle"
+                className={`p-1.5 rounded-lg transition-colors ${
+                  showMembers
+                    ? 'bg-[#252A35] text-white'
+                    : 'text-[#9AA4B8] hover:text-white hover:bg-[#252A35]'
+                }`}
+              >
+                <Users className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </header>
       )}

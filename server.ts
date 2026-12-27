@@ -993,8 +993,58 @@ interface VoiceMemberState {
   reconnecting?: boolean;
 }
 
+interface ActiveCall {
+  callId: string;
+  callerUserId: string;
+  callerDisplayName: string;
+  callerColor: string;
+  calleeUserId: string;
+  calleeDisplayName: string;
+  calleeColor: string;
+  channelId: string;
+  channelName: string;
+  serverId: string | null;
+  createdAt: string;
+  timeout: NodeJS.Timeout;
+}
+
 const onlineUsers = new Map<string, Set<string>>(); // userId -> socketIds
 const voiceRooms = new Map<string, Map<string, VoiceMemberState>>(); // channelId -> socketId -> state
+const activeCalls = new Map<string, ActiveCall>(); // callId -> active call
+
+function emitToUser(targetUserId: string, event: string, payload: unknown): void {
+  const sids = onlineUsers.get(targetUserId);
+  if (!sids) return;
+  for (const sid of sids) {
+    io.to(sid).emit(event, payload);
+  }
+}
+
+function serializeCall(call: ActiveCall) {
+  return {
+    callId: call.callId,
+    callerUserId: call.callerUserId,
+    callerDisplayName: call.callerDisplayName,
+    callerColor: call.callerColor,
+    calleeUserId: call.calleeUserId,
+    calleeDisplayName: call.calleeDisplayName,
+    calleeColor: call.calleeColor,
+    channelId: call.channelId,
+    channelName: call.channelName,
+    serverId: call.serverId,
+    createdAt: call.createdAt,
+  };
+}
+
+function clearActiveCall(callId: string, reason: 'accepted' | 'rejected' | 'cancelled' | 'timeout'): void {
+  const call = activeCalls.get(callId);
+  if (!call) return;
+  clearTimeout(call.timeout);
+  activeCalls.delete(callId);
+  const payload = { ...serializeCall(call), reason };
+  emitToUser(call.callerUserId, 'call:ended', payload);
+  emitToUser(call.calleeUserId, 'call:ended', payload);
+}
 
 function getOnlineUserIds(): string[] {
   return Array.from(onlineUsers.keys());
@@ -1205,6 +1255,98 @@ io.on('connection', (socket) => {
     });
   });
 
+  // Real-time call invitations (online users -> bottom-right Accept / Reject notification)
+  socket.on('call:invite', (payload: { calleeUserId?: unknown; channelId?: unknown }) => {
+    const calleeUserId = typeof payload?.calleeUserId === 'string' ? payload.calleeUserId : '';
+    const requestedChannelId = typeof payload?.channelId === 'string' ? payload.channelId : '';
+    if (!calleeUserId || calleeUserId === userId) {
+      socket.emit('call:error', { message: 'Geçersiz arama hedefi.' });
+      return;
+    }
+
+    const caller = db.users.find((u) => u.id === userId);
+    const callee = db.users.find((u) => u.id === calleeUserId);
+    if (!caller || !callee) {
+      socket.emit('call:error', { message: 'Kullanıcı bulunamadı.' });
+      return;
+    }
+
+    if (!onlineUsers.has(calleeUserId)) {
+      socket.emit('call:error', { message: `${callee.displayName} şu anda çevrimdışı.` });
+      return;
+    }
+
+    let channel: DbChannel | undefined;
+    if (requestedChannelId) {
+      const candidate = db.channels.find((c) => c.id === requestedChannelId && c.type === 'voice');
+      if (candidate && canAccessChannel(userId, candidate) && canAccessChannel(calleeUserId, candidate)) {
+        channel = candidate;
+      }
+    }
+
+    if (!channel) {
+      // Fall back to any shared server voice channel
+      channel = db.channels.find(
+        (c) =>
+          c.type === 'voice' &&
+          canAccessChannel(userId, c) &&
+          canAccessChannel(calleeUserId, c)
+      );
+    }
+
+    if (!channel) {
+      socket.emit('call:error', { message: 'Ortak erişilebilir bir ses kanalı bulunamadı.' });
+      return;
+    }
+
+    // Cancel any previous pending call between the exact same pair
+    for (const [existingId, existing] of activeCalls.entries()) {
+      if (existing.callerUserId === userId && existing.calleeUserId === calleeUserId) {
+        clearActiveCall(existingId, 'cancelled');
+      }
+    }
+
+    const callId = crypto.randomUUID();
+    const timeout = setTimeout(() => {
+      clearActiveCall(callId, 'timeout');
+    }, 35_000);
+
+    const call: ActiveCall = {
+      callId,
+      callerUserId: caller.id,
+      callerDisplayName: caller.displayName,
+      callerColor: caller.color,
+      calleeUserId: callee.id,
+      calleeDisplayName: callee.displayName,
+      calleeColor: callee.color,
+      channelId: channel.id,
+      channelName: channel.name,
+      serverId: channel.serverId,
+      createdAt: new Date().toISOString(),
+      timeout,
+    };
+
+    activeCalls.set(callId, call);
+    const data = serializeCall(call);
+    emitToUser(callee.id, 'call:incoming', data);
+    emitToUser(caller.id, 'call:ringing', data);
+  });
+
+  socket.on('call:respond', (payload: { callId?: unknown; accept?: unknown }) => {
+    const callId = typeof payload?.callId === 'string' ? payload.callId : '';
+    const accept = Boolean(payload?.accept);
+    const call = activeCalls.get(callId);
+    if (!call || call.calleeUserId !== userId) return;
+    clearActiveCall(callId, accept ? 'accepted' : 'rejected');
+  });
+
+  socket.on('call:cancel', (payload: { callId?: unknown }) => {
+    const callId = typeof payload?.callId === 'string' ? payload.callId : '';
+    const call = activeCalls.get(callId);
+    if (!call || call.callerUserId !== userId) return;
+    clearActiveCall(callId, 'cancelled');
+  });
+
   socket.on('disconnect', () => {
     removeSocketFromVoice(socket, false);
     const userSockets = onlineUsers.get(userId);
@@ -1404,6 +1546,117 @@ app.get('/api/health', (_req, res) => {
     livekitUrl: LIVEKIT_CONFIGURED ? LIVEKIT_URL : null,
     database: SUPABASE_CONFIGURED ? (supabaseReady ? 'supabase' : 'supabase-pending') : 'local',
     desktopExeAvailable: Boolean(getValidatedDesktopExeUrl() || findLocalDesktopExe()),
+  });
+});
+
+function normalizeSemver(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^(desktop-)?v/i, '');
+  if (!/^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+function readBundledDesktopVersion(): string {
+  try {
+    const pkgPath = path.resolve(process.cwd(), 'desktop', 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+      if (pkg.version) {
+        const parsed = normalizeSemver(pkg.version);
+        if (parsed) return parsed;
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  return '1.0.0';
+}
+
+let cachedLatestDesktopVersion: { version: string; notes: string; fetchedAt: number } | null = null;
+
+app.get('/api/desktop/latest-version', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const externalUrl = getValidatedDesktopExeUrl();
+  const downloadAvailable = Boolean(externalUrl || findLocalDesktopExe());
+
+  const envVersionRaw = (process.env.DESKTOP_LATEST_VERSION || '').trim();
+  const envNotes = (process.env.DESKTOP_RELEASE_NOTES || '').trim();
+  const envVersion = envVersionRaw ? normalizeSemver(envVersionRaw) : null;
+  if (envVersion) {
+    res.json({
+      version: envVersion,
+      downloadAvailable,
+      downloadUrl: '/api/download-desktop',
+      notes: envNotes,
+    });
+    return;
+  }
+
+  // If DESKTOP_EXE_URL points to a GitHub release, try checking latest tag automatically (cached 5 min)
+  const parsedGh = externalUrl ? parseGitHubReleaseUrl(externalUrl) : null;
+  const githubToken = (process.env.GITHUB_TOKEN || '').trim();
+
+  if (parsedGh && parsedGh.kind === 'download') {
+    const now = Date.now();
+    if (cachedLatestDesktopVersion && now - cachedLatestDesktopVersion.fetchedAt < 5 * 60 * 1000) {
+      res.json({
+        version: cachedLatestDesktopVersion.version,
+        downloadAvailable,
+        downloadUrl: '/api/download-desktop',
+        notes: envNotes || cachedLatestDesktopVersion.notes,
+      });
+      return;
+    }
+
+    const headers: Record<string, string> = {
+      'User-Agent': 'mini-discord-server',
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (githubToken) {
+      headers.Authorization = `Bearer ${githubToken}`;
+    }
+
+    try {
+      const ghRes = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(parsedGh.owner)}/${encodeURIComponent(parsedGh.repo)}/releases/latest`,
+        { headers }
+      );
+      if (ghRes.ok) {
+        const ghData = (await ghRes.json()) as { tag_name?: string; body?: string };
+        const tagVer = ghData.tag_name ? normalizeSemver(ghData.tag_name) : null;
+        if (tagVer) {
+          const notes = typeof ghData.body === 'string' ? ghData.body.trim().slice(0, 500) : '';
+          cachedLatestDesktopVersion = { version: tagVer, notes, fetchedAt: now };
+          res.json({
+            version: tagVer,
+            downloadAvailable,
+            downloadUrl: '/api/download-desktop',
+            notes: envNotes || notes,
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fallback to tag parsed from DESKTOP_EXE_URL or desktop/package.json
+    }
+
+    const fromTag = normalizeSemver(parsedGh.tag);
+    if (fromTag) {
+      res.json({
+        version: fromTag,
+        downloadAvailable,
+        downloadUrl: '/api/download-desktop',
+        notes: envNotes,
+      });
+      return;
+    }
+  }
+
+  res.json({
+    version: readBundledDesktopVersion(),
+    downloadAvailable,
+    downloadUrl: '/api/download-desktop',
+    notes: envNotes,
   });
 });
 

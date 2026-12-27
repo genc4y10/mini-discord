@@ -12,6 +12,7 @@ import {
   AtSign,
   X,
   MonitorUp,
+  PhoneCall,
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
 import { Avatar } from './components/Avatar';
@@ -23,6 +24,11 @@ import {
   type AudioSettings,
 } from './components/VoiceModals';
 import {
+  IncomingCallToast,
+  OutgoingCallToast,
+  CallStatusToast,
+} from './components/CallNotification';
+import {
   ServerActionModal,
   CreateChannelModal,
   InviteModal,
@@ -31,6 +37,7 @@ import {
 import { apiFetch } from './lib/api';
 import type {
   Attachment,
+  CallInvite,
   Channel,
   DmConversation,
   HealthInfo,
@@ -107,6 +114,9 @@ export default function App() {
   const [showMembers, setShowMembers] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobileMembersOpen, setMobileMembersOpen] = useState(false);
+  const [incomingCall, setIncomingCall] = useState<CallInvite | null>(null);
+  const [outgoingCall, setOutgoingCall] = useState<CallInvite | null>(null);
+  const [callNotice, setCallNotice] = useState<string>('');
   const [modal, setModal] = useState<
     | null
     | { type: 'server' }
@@ -118,6 +128,10 @@ export default function App() {
   >(null);
 
   const socketRef = useRef<Socket | null>(null);
+  const serversRef = useRef<ServerSummary[]>([]);
+  const userRef = useRef<UserProfile | null>(null);
+  const joinVoiceChannelRef = useRef<((channel: Channel) => Promise<void>) | null>(null);
+  const callNoticeTimerRef = useRef<number | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const rawMicStreamRef = useRef<MediaStream | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
@@ -930,10 +944,105 @@ export default function App() {
       );
     });
 
+    const showCallNotice = (msg: string) => {
+      setCallNotice(msg);
+      if (callNoticeTimerRef.current) {
+        window.clearTimeout(callNoticeTimerRef.current);
+      }
+      callNoticeTimerRef.current = window.setTimeout(() => {
+        setCallNotice('');
+      }, 3600);
+    };
+
+    const findVoiceChannelById = (channelId: string): Channel | null => {
+      for (const s of serversRef.current) {
+        const ch = s.channels.find((c) => c.id === channelId && c.type === 'voice');
+        if (ch) return ch;
+      }
+      return null;
+    };
+
+    socket.on('call:incoming', (call: CallInvite) => {
+      setIncomingCall(call);
+      const desktopBridge = (
+        window as unknown as {
+          desktopApp?: { notifyIncomingCall?: (p: { title: string; body: string }) => void };
+        }
+      ).desktopApp;
+
+      if (desktopBridge?.notifyIncomingCall) {
+        desktopBridge.notifyIncomingCall({
+          title: `${call.callerDisplayName} seni arıyor`,
+          body: `${call.channelName} sesli odasına davet ediyor. Kabul et veya reddet.`,
+        });
+      } else if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        document.visibilityState !== 'visible'
+      ) {
+        try {
+          const n = new Notification(`${call.callerDisplayName} seni arıyor`, {
+            body: `${call.channelName} sesli odasına davet ediyor.`,
+            icon: '/pwa-192x192.png',
+          });
+          n.onclick = () => {
+            window.focus();
+            n.close();
+          };
+        } catch {
+          // Ignore browser notification restrictions
+        }
+      }
+    });
+
+    socket.on('call:ringing', (call: CallInvite) => {
+      setOutgoingCall(call);
+    });
+
+    socket.on(
+      'call:ended',
+      (payload: CallInvite & { reason: 'accepted' | 'rejected' | 'cancelled' | 'timeout' }) => {
+        setIncomingCall((cur) => (cur?.callId === payload.callId ? null : cur));
+        setOutgoingCall((cur) => (cur?.callId === payload.callId ? null : cur));
+
+        const myId = userRef.current?.id;
+        if (payload.reason === 'accepted' && myId === payload.callerUserId) {
+          if (activeVoiceChannelIdRef.current !== payload.channelId) {
+            const target = findVoiceChannelById(payload.channelId);
+            if (target && joinVoiceChannelRef.current) {
+              if (target.serverId) {
+                setViewMode('server');
+                setSelectedServerId(target.serverId);
+              }
+              void joinVoiceChannelRef.current(target);
+            }
+          }
+          showCallNotice(`${payload.calleeDisplayName} aramayı kabul etti.`);
+        } else if (payload.reason === 'rejected' && myId === payload.callerUserId) {
+          showCallNotice(`${payload.calleeDisplayName} aramayı reddetti.`);
+        } else if (payload.reason === 'timeout') {
+          showCallNotice(
+            myId === payload.callerUserId
+              ? `${payload.calleeDisplayName} aramaya yanıt vermedi.`
+              : `${payload.callerDisplayName} tarafından gelen arama cevapsız kaldı.`
+          );
+        } else if (payload.reason === 'cancelled' && myId === payload.calleeUserId) {
+          showCallNotice(`${payload.callerDisplayName} aramayı iptal etti.`);
+        }
+      }
+    );
+
+    socket.on('call:error', (payload: { message?: string }) => {
+      if (payload?.message) showCallNotice(payload.message);
+    });
+
     return () => {
       document.removeEventListener('visibilitychange', handleResumeFromBackground);
       window.removeEventListener('pageshow', handleResumeFromBackground);
       window.removeEventListener('online', handleOnline);
+      if (callNoticeTimerRef.current) {
+        window.clearTimeout(callNoticeTimerRef.current);
+      }
       releaseWakeLock();
       stopBackgroundAudioKeepAlive();
       cleanupVoicePeers();
@@ -1037,6 +1146,14 @@ export default function App() {
     }
   }, [activeVoiceChannel, acquireWakeLock, releaseWakeLock]);
 
+  useEffect(() => {
+    serversRef.current = servers;
+  }, [servers]);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
   async function joinVoiceChannel(channel: Channel) {
     if (!token) return;
     setMicError('');
@@ -1112,6 +1229,62 @@ export default function App() {
       muted,
       deafened,
     });
+  }
+
+  joinVoiceChannelRef.current = joinVoiceChannel;
+
+  function handleCallUser(target: UserProfile) {
+    if (!socketRef.current) return;
+    if (
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'default' &&
+      !(window as unknown as { desktopApp?: { isElectron?: boolean } }).desktopApp?.isElectron
+    ) {
+      void Notification.requestPermission().catch(() => undefined);
+    }
+
+    const activeVoiceId = activeVoiceChannelIdRef.current;
+    const fallbackVoiceId =
+      currentServer?.channels.find((c) => c.type === 'voice')?.id ??
+      servers
+        .flatMap((s) => s.channels)
+        .find((c) => c.type === 'voice' && c.serverId && target.id !== user?.id)?.id;
+
+    socketRef.current.emit('call:invite', {
+      calleeUserId: target.id,
+      channelId: activeVoiceId ?? fallbackVoiceId ?? undefined,
+    });
+  }
+
+  function handleAcceptCall(call: CallInvite) {
+    setIncomingCall(null);
+    socketRef.current?.emit('call:respond', { callId: call.callId, accept: true });
+
+    let targetChannel: Channel | null = null;
+    for (const s of serversRef.current) {
+      const found = s.channels.find((c) => c.id === call.channelId && c.type === 'voice');
+      if (found) {
+        targetChannel = found;
+        break;
+      }
+    }
+    if (targetChannel) {
+      if (targetChannel.serverId) {
+        setViewMode('server');
+        setSelectedServerId(targetChannel.serverId);
+      }
+      void joinVoiceChannel(targetChannel);
+    }
+  }
+
+  function handleRejectCall(call: CallInvite) {
+    setIncomingCall(null);
+    socketRef.current?.emit('call:respond', { callId: call.callId, accept: false });
+  }
+
+  function handleCancelCall(call: CallInvite) {
+    setOutgoingCall(null);
+    socketRef.current?.emit('call:cancel', { callId: call.callId });
   }
 
   function leaveVoiceChannel() {
@@ -1619,32 +1792,50 @@ export default function App() {
                   const active = selectedChannelId === conv.channelId && !showVoiceStage;
                   const online = onlineUserIds.includes(conv.peer.id);
                   return (
-                    <button
+                    <div
                       key={conv.channelId}
-                      type="button"
-                      onClick={() => {
-                        setSelectedChannelId(conv.channelId);
-                        setShowVoiceStage(false);
-                        setMobileNavOpen(false);
-                      }}
-                      className={`w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-left transition-colors ${
+                      className={`group w-full flex items-center gap-1 pr-1.5 rounded-lg transition-colors ${
                         active ? 'bg-[#252A35] text-white' : 'text-[#A7B1C4] hover:bg-[#1F242E] hover:text-white'
                       }`}
                     >
-                      <Avatar
-                        name={conv.peer.displayName}
-                        color={conv.peer.color}
-                        size="sm"
-                        online={online}
-                        showPresence
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-medium truncate">{conv.peer.displayName}</div>
-                        <div className="text-[11px] text-[#7F8B9F] truncate">
-                          {conv.lastMessage?.content || 'Henüz mesaj yok'}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedChannelId(conv.channelId);
+                          setShowVoiceStage(false);
+                          setMobileNavOpen(false);
+                        }}
+                        className="flex-1 min-w-0 flex items-center gap-2.5 px-2 py-2 text-left"
+                      >
+                        <Avatar
+                          name={conv.peer.displayName}
+                          color={conv.peer.color}
+                          size="sm"
+                          online={online}
+                          showPresence
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium truncate">{conv.peer.displayName}</div>
+                          <div className="text-[11px] text-[#7F8B9F] truncate">
+                            {conv.lastMessage?.content || 'Henüz mesaj yok'}
+                          </div>
                         </div>
-                      </div>
-                    </button>
+                      </button>
+                      {online && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCallUser(conv.peer);
+                          }}
+                          title={`${conv.peer.displayName} kullanıcısını ara`}
+                          aria-label={`${conv.peer.displayName} kullanıcısını ara`}
+                          className="p-1.5 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 rounded-lg transition-colors shrink-0"
+                        >
+                          <PhoneCall className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })
               )}
@@ -1890,6 +2081,14 @@ export default function App() {
             onOpenAudioSettings={() => setModal({ type: 'audio-settings' })}
             onLeave={leaveVoiceChannel}
             onOpenMobileNav={() => setMobileNavOpen(true)}
+            showMembers={showMembers || mobileMembersOpen}
+            onToggleMembers={() => {
+              if (window.innerWidth < 1280) {
+                setMobileMembersOpen((v) => !v);
+              } else {
+                setShowMembers((v) => !v);
+              }
+            }}
           />
         ) : activeTextChannel ? (
           <MessageArea
@@ -1963,8 +2162,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Right Members Sidebar (desktop) & Drawer (mobile/tablet) */}
-        {viewMode === 'server' && currentServer && !showVoiceStage && (
+        {/* Right Members Sidebar (desktop) & Drawer (mobile/tablet) — visible in both text & voice rooms */}
+        {viewMode === 'server' && currentServer && (
           <>
             {showMembers && (
               <aside className="hidden xl:flex w-59 shrink-0 h-full bg-[#171A21] border-l border-[#2B313E] flex-col">
@@ -1981,22 +2180,44 @@ export default function App() {
                       </div>
                       <div className="space-y-0.5">
                         {onlineMembers.map((member) => (
-                          <button
+                          <div
                             key={member.id}
-                            type="button"
-                            onClick={() => (member.id === user.id ? setModal({ type: 'profile' }) : void handleOpenDm(member))}
-                            className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left transition-colors"
+                            className="group w-full flex items-center gap-1 pr-1 rounded-lg hover:bg-[#232833] transition-colors"
                           >
-                            <Avatar name={member.displayName} color={member.color} size="sm" online showPresence />
-                            <div className="min-w-0 flex-1">
-                              <div className="text-sm font-medium text-[#E2E6EF] truncate">
-                                {member.displayName}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                member.id === user.id
+                                  ? setModal({ type: 'profile' })
+                                  : void handleOpenDm(member)
+                              }
+                              className="flex-1 min-w-0 flex items-center gap-2.5 px-2 py-1.5 text-left"
+                            >
+                              <Avatar name={member.displayName} color={member.color} size="sm" online showPresence />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-sm font-medium text-[#E2E6EF] truncate">
+                                  {member.displayName}
+                                </div>
+                                {member.statusText && (
+                                  <div className="text-[11px] text-[#7F8B9F] truncate">{member.statusText}</div>
+                                )}
                               </div>
-                              {member.statusText && (
-                                <div className="text-[11px] text-[#7F8B9F] truncate">{member.statusText}</div>
-                              )}
-                            </div>
-                          </button>
+                            </button>
+                            {member.id !== user.id && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCallUser(member);
+                                }}
+                                title={`${member.displayName} kullanıcısını ara`}
+                                aria-label={`${member.displayName} kullanıcısını ara`}
+                                className="p-1.5 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 rounded-lg transition-colors shrink-0"
+                              >
+                                <PhoneCall className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         ))}
                       </div>
                     </div>
@@ -2057,26 +2278,45 @@ export default function App() {
                         </div>
                         <div className="space-y-0.5">
                           {onlineMembers.map((member) => (
-                            <button
+                            <div
                               key={member.id}
-                              type="button"
-                              onClick={() => {
-                                setMobileMembersOpen(false);
-                                if (member.id === user.id) setModal({ type: 'profile' });
-                                else void handleOpenDm(member);
-                              }}
-                              className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left transition-colors"
+                              className="w-full flex items-center gap-1 pr-1 rounded-lg hover:bg-[#232833] transition-colors"
                             >
-                              <Avatar name={member.displayName} color={member.color} size="sm" online showPresence />
-                              <div className="min-w-0 flex-1">
-                                <div className="text-sm font-medium text-[#E2E6EF] truncate">
-                                  {member.displayName}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMobileMembersOpen(false);
+                                  if (member.id === user.id) setModal({ type: 'profile' });
+                                  else void handleOpenDm(member);
+                                }}
+                                className="flex-1 min-w-0 flex items-center gap-2.5 px-2 py-1.5 text-left"
+                              >
+                                <Avatar name={member.displayName} color={member.color} size="sm" online showPresence />
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-sm font-medium text-[#E2E6EF] truncate">
+                                    {member.displayName}
+                                  </div>
+                                  {member.statusText && (
+                                    <div className="text-[11px] text-[#7F8B9F] truncate">{member.statusText}</div>
+                                  )}
                                 </div>
-                                {member.statusText && (
-                                  <div className="text-[11px] text-[#7F8B9F] truncate">{member.statusText}</div>
-                                )}
-                              </div>
-                            </button>
+                              </button>
+                              {member.id !== user.id && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setMobileMembersOpen(false);
+                                    handleCallUser(member);
+                                  }}
+                                  title={`${member.displayName} kullanıcısını ara`}
+                                  aria-label={`${member.displayName} kullanıcısını ara`}
+                                  className="p-1.5 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 rounded-lg transition-colors shrink-0"
+                                >
+                                  <PhoneCall className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           ))}
                         </div>
                       </div>
@@ -2157,6 +2397,21 @@ export default function App() {
           onChange={setAudioSettings}
           onClose={() => setModal(null)}
         />
+      )}
+
+      {/* Bottom-right desktop call notifications */}
+      {incomingCall && (
+        <IncomingCallToast
+          call={incomingCall}
+          onAccept={handleAcceptCall}
+          onReject={handleRejectCall}
+        />
+      )}
+      {!incomingCall && outgoingCall && (
+        <OutgoingCallToast call={outgoingCall} onCancel={handleCancelCall} />
+      )}
+      {!incomingCall && !outgoingCall && callNotice && (
+        <CallStatusToast message={callNotice} />
       )}
     </div>
   );
