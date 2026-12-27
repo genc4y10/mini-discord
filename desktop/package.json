@@ -1,7 +1,7 @@
 {
   "name": "mini-discord-desktop",
-  "version": "1.0.1",
-  "description": "Duman",
+  "version": "1.0.0",
+  "description": "Duman masaustu uygulamasi (Windows .exe)",
   "main": "main.js",
   "author": "Duman",
   "license": "MIT",

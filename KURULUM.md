@@ -115,9 +115,17 @@ Bu proje içinde gerçek bir Electron + `electron-builder` NSIS masaüstü paket
      - **Repo gizli kalsın istiyorsanız:** GitHub'da yalnızca o repo için **Contents: Read-only** izinli bir fine-grained token üretip Render'a `GITHUB_TOKEN` olarak ekleyin; `/api/download-desktop` dosyayı sizin token'ınızla sunucu üzerinden herkese güvenli şekilde indirir (token istemciye gönderilmez).
    - *(Alternatif olarak dosyayı doğrudan sunucu içinde `desktop-release/Duman-Setup.exe` veya `public/downloads/Duman-Setup.exe` konumuna koyarsanız da `/api/download-desktop` otomatik olarak sunar.)*
    - Bu ayardan sonra giriş ekranındaki **Windows (.exe) indir** düğmesi kullanıcıları doğrudan gerçek kurulum dosyasına ulaştırır.
-4. **Otomatik güncelleme yayınlamak için:**
-   - Yeni sürüm çıkarırken `desktop/package.json` içindeki `version` değerini artırın (örn. `1.0.1`), `.exe` dosyasını yeniden derleyip yükleyin ve isterseniz Render ortam değişkenlerine `DESKTOP_LATEST_VERSION=1.0.1` ile `DESKTOP_RELEASE_NOTES=...` ekleyin.
-   - `DESKTOP_EXE_URL` bir GitHub Release bağlantısıysa sunucu `/api/desktop/latest-version` üzerinden en son release etiketini otomatik algılar. Kullanıcılar **Profil ayarları → Güncellemeleri kontrol et** düğmesiyle yeni sürümü indirip otomatik kurabilir.
+4. **Otomatik güncelleme yayınlamak için (Önerilen GitHub Tag yöntemi):**
+   - Kök klasördeki `package.json` yerine **masaüstü sürümü** `desktop/package.json` içindeki `version` değerine bağlıdır (ve kurulu `.exe` dosyasının içine derleme sırasında gömülür).
+   - Yeni `.exe` sürümü çıkarırken sadece aşağıdaki komutları çalıştırmanız yeterlidir:
+     ```bash
+     git tag desktop-v1.0.1
+     git push origin desktop-v1.0.1
+     ```
+   - GitHub Actions etiketten sürüm numarasını (`1.0.1`) otomatik olarak `desktop/package.json` içine yazar, yeni `Duman-Setup.exe` dosyasını derler ve **GitHub Releases (Latest)** olarak yayınlar.
+   - `DESKTOP_EXE_URL` bir GitHub Release bağlantısıysa (veya Render'da `GITHUB_REPO=kullanici/repo` tanımlıysa) sunucu hem en yeni sürümü (`/api/desktop/latest-version`) hem de en yeni `.exe` dosyasını (`/api/download-desktop`) otomatik olarak bulur; Render ortam değişkenini her sürümde değiştirmeniz gerekmez.
+   - *(Manuel olarak Render'da eski bir `DESKTOP_LATEST_VERSION` tanımlıysa daha güncel GitHub Release yayınlandığında otomatik olarak yeni sürüm tercih edilir.)*
+   - Kullanıcılar **Profil ayarları → Güncellemeleri kontrol et → İndir ve otomatik kur** düğmesiyle yeni sürümü indirip kurulum bitince uygulamanın otomatik yeniden açılmasını sağlar.
 
 ---
 

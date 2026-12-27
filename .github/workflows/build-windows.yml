@@ -2,6 +2,11 @@ name: Build Windows Desktop App (.exe)
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Opsiyonel sürüm numarası (örn: 1.0.1 — boşsa desktop/package.json kullanılır)'
+        required: false
+        type: string
   push:
     tags:
       - 'desktop-v*'
@@ -25,6 +30,26 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Sync desktop/package.json version from tag or input
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          RAW=""
+          if [ "$REF_TYPE" = "tag" ]; then
+            RAW="${REF_NAME#desktop-v}"
+          elif [ -n "$INPUT_VERSION" ]; then
+            RAW="${INPUT_VERSION#desktop-v}"
+            RAW="${RAW#v}"
+          fi
+          if [ -n "$RAW" ]; then
+            node -e "const fs = require('fs'); const v = process.argv[1]; if (!/^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/.test(v)) { console.error('Gecersiz surum formati:', v); process.exit(1); } const p = JSON.parse(fs.readFileSync('package.json', 'utf8')); p.version = v; fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n'); console.log('desktop/package.json version ->', v);" "$RAW"
+          else
+            node -e "const p = JSON.parse(require('fs').readFileSync('package.json', 'utf8')); console.log('desktop/package.json version (unchanged) ->', p.version);"
+          fi
+
       - name: Install desktop dependencies
         run: npm install
 
@@ -43,3 +68,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: desktop/dist/Duman-Setup.exe
+          generate_release_notes: true
+          make_latest: 'true'

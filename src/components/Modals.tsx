@@ -415,6 +415,7 @@ export function ProfileModal({
   const isElectron = Boolean(desktopApp?.isElectron && desktopApp?.checkForUpdates);
 
   const [currentVersion, setCurrentVersion] = useState<string>('');
+  const [latestServerVersion, setLatestServerVersion] = useState<string>('');
   const [updateState, setUpdateState] = useState<
     'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'installing' | 'error'
   >('idle');
@@ -436,6 +437,20 @@ export function ProfileModal({
         })
         .catch(() => {});
     }
+
+    fetch('/api/desktop/latest-version', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { version?: string; downloadAvailable?: boolean; notes?: string } | null) => {
+        if (!active || !data || typeof data.version !== 'string') return;
+        setLatestServerVersion(data.version);
+        setUpdateInfo({
+          latestVersion: data.version,
+          downloadAvailable: Boolean(data.downloadAvailable),
+          notes: data.notes,
+        });
+      })
+      .catch(() => {});
+
     if (!isElectron || !desktopApp?.onUpdateProgress) return () => { active = false; };
 
     const unsubscribe = desktopApp.onUpdateProgress((data) => {
@@ -469,6 +484,7 @@ export function ProfileModal({
       try {
         const res = await desktopApp.checkForUpdates();
         if (res.currentVersion) setCurrentVersion(res.currentVersion);
+        if (res.latestVersion) setLatestServerVersion(res.latestVersion);
         if (res.error) {
           setUpdateState('error');
           setUpdateMessage(res.error);
@@ -485,7 +501,7 @@ export function ProfileModal({
           setUpdateState('available');
           setUpdateMessage(
             downloadAvailable
-              ? `Yeni sürüm hazır: v${latestVersion}`
+              ? `Yeni sürüm hazır: v${latestVersion} (yüklü: v${res.currentVersion || currentVersion || '1.0.0'})`
               : `v${latestVersion} yayınlandı ancak indirme dosyası henüz tanımlanmamış.`
           );
         } else {
@@ -507,7 +523,7 @@ export function ProfileModal({
           .then((reg) => reg?.update())
           .catch(() => {});
       }
-      const res = await fetch('/api/desktop/latest-version', { cache: 'no-store' });
+      const res = await fetch('/api/desktop/latest-version?refresh=1', { cache: 'no-store' });
       if (!res.ok) {
         throw new Error('Sürüm bilgisi alınamadı.');
       }
@@ -518,6 +534,7 @@ export function ProfileModal({
       };
       const latestVersion = data.version || '1.0.0';
       const downloadAvailable = Boolean(data.downloadAvailable);
+      setLatestServerVersion(latestVersion);
       setUpdateInfo({
         latestVersion,
         downloadAvailable,
@@ -528,7 +545,7 @@ export function ProfileModal({
         setUpdateMessage(`Web uygulaması güncel. Masaüstü sürüm: v${latestVersion}`);
       } else {
         setUpdateState('up-to-date');
-        setUpdateMessage('Web uygulaması güncel.');
+        setUpdateMessage(`Web uygulaması güncel. Masaüstü sürüm: v${latestVersion}`);
       }
     } catch (err) {
       setUpdateState('error');
@@ -658,7 +675,9 @@ export function ProfileModal({
             <h3 className="text-sm font-medium text-white">Uygulama &amp; Güncellemeler</h3>
             <p className="text-xs text-[#8D96A8]">
               {isElectron
-                ? `Masaüstü sürüm v${currentVersion || '...'}`
+                ? `Yüklü: v${currentVersion || '...'}${latestServerVersion ? ` • Güncel: v${latestServerVersion}` : ''}`
+                : latestServerVersion
+                ? `Web uygulaması • Masaüstü sürüm: v${latestServerVersion}`
                 : 'Web uygulaması'}
             </p>
           </div>

@@ -1513,12 +1513,22 @@ function parseGitHubReleaseUrl(
   rawUrl: string
 ):
   | { kind: 'download'; owner: string; repo: string; tag: string; filename: string }
+  | { kind: 'latest'; owner: string; repo: string; filename: string }
   | { kind: 'asset'; apiUrl: string }
   | null {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return null;
     if (parsed.hostname === 'github.com') {
+      const latestMatch = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/releases\/latest\/download\/([^/]+)$/);
+      if (latestMatch) {
+        return {
+          kind: 'latest',
+          owner: latestMatch[1],
+          repo: latestMatch[2],
+          filename: decodeURIComponent(latestMatch[3]),
+        };
+      }
       const m = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/releases\/download\/([^/]+)\/([^/]+)$/);
       if (!m) return null;
       return {
@@ -1540,6 +1550,40 @@ function parseGitHubReleaseUrl(
   }
 }
 
+function getGitHubRepoFromEnvOrUrl(externalUrl: string | null): { owner: string; repo: string; filename?: string } | null {
+  const rawRepo = (process.env.GITHUB_REPO || '').trim();
+  if (rawRepo) {
+    const m = rawRepo.match(/^([^/\s]+)\/([^/\s]+)$/);
+    if (m) return { owner: m[1], repo: m[2] };
+  }
+  if (!externalUrl) return null;
+  const parsed = parseGitHubReleaseUrl(externalUrl);
+  if (parsed && (parsed.kind === 'download' || parsed.kind === 'latest')) {
+    return { owner: parsed.owner, repo: parsed.repo, filename: parsed.filename };
+  }
+  return null;
+}
+
+function pickBestExeAsset(
+  assets: Array<{ name?: string; url?: string; browser_download_url?: string }>,
+  preferredFilename?: string
+): { name: string; apiUrl: string; browserUrl: string } | null {
+  const valid = assets.filter(
+    (a): a is { name: string; url: string; browser_download_url: string } =>
+      Boolean(a.name && a.name.toLowerCase().endsWith('.exe') && a.url && a.browser_download_url)
+  );
+  if (valid.length === 0) return null;
+
+  const pick =
+    valid.find((a) => a.name === 'Duman-Setup.exe') ||
+    (preferredFilename ? valid.find((a) => a.name === preferredFilename) : undefined) ||
+    valid.find((a) => a.name === 'Mini-Discord-Setup.exe') ||
+    valid.find((a) => /setup/i.test(a.name)) ||
+    valid[0];
+
+  return { name: pick.name, apiUrl: pick.url, browserUrl: pick.browser_download_url };
+}
+
 function isAllowedGitHubAssetRedirect(location: string): boolean {
   try {
     const parsed = new URL(location);
@@ -1554,48 +1598,92 @@ function isAllowedGitHubAssetRedirect(location: string): boolean {
   }
 }
 
-async function proxyPrivateGitHubRelease(
-  externalUrl: string,
+interface CachedGitHubLatestRelease {
+  version: string;
+  notes: string;
+  assetName: string | null;
+  assetApiUrl: string | null;
+  assetBrowserUrl: string | null;
+  fetchedAt: number;
+}
+
+let cachedLatestGitHubRelease: CachedGitHubLatestRelease | null = null;
+const GITHUB_RELEASE_CACHE_MS = 60 * 1000;
+
+async function fetchLatestGitHubRelease(
+  owner: string,
+  repo: string,
+  preferredFilename?: string,
+  forceRefresh = false
+): Promise<CachedGitHubLatestRelease | null> {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedLatestGitHubRelease &&
+    now - cachedLatestGitHubRelease.fetchedAt < GITHUB_RELEASE_CACHE_MS
+  ) {
+    return cachedLatestGitHubRelease;
+  }
+
+  const githubToken = (process.env.GITHUB_TOKEN || '').trim();
+  const headers: Record<string, string> = {
+    'User-Agent': 'duman-server',
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (githubToken) {
+    headers.Authorization = `Bearer ${githubToken}`;
+  }
+
+  try {
+    const ghRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,
+      { headers }
+    );
+    if (!ghRes.ok) return null;
+    const ghData = (await ghRes.json()) as {
+      tag_name?: string;
+      body?: string;
+      assets?: Array<{ name?: string; url?: string; browser_download_url?: string }>;
+    };
+    const version = ghData.tag_name ? normalizeSemver(ghData.tag_name) : null;
+    if (!version) return null;
+    const notes = typeof ghData.body === 'string' ? ghData.body.trim().slice(0, 500) : '';
+    const bestAsset = Array.isArray(ghData.assets) ? pickBestExeAsset(ghData.assets, preferredFilename) : null;
+    const info: CachedGitHubLatestRelease = {
+      version,
+      notes,
+      assetName: bestAsset?.name ?? null,
+      assetApiUrl: bestAsset?.apiUrl ?? null,
+      assetBrowserUrl: bestAsset?.browserUrl ?? null,
+      fetchedAt: now,
+    };
+    cachedLatestGitHubRelease = info;
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+async function streamGitHubAsset(
+  assetApiUrl: string,
+  downloadFilename: string,
   githubToken: string,
   res: Response
 ): Promise<boolean> {
-  const parsed = parseGitHubReleaseUrl(externalUrl);
-  if (!parsed) return false;
-
-  const baseHeaders = {
-    Authorization: `Bearer ${githubToken}`,
-    'User-Agent': 'mini-discord-server',
-    'X-GitHub-Api-Version': '2022-11-28',
-  };
-
-  let assetApiUrl: string;
-  if (parsed.kind === 'asset') {
-    assetApiUrl = parsed.apiUrl;
-  } else {
-    const releaseRes = await fetch(
-      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/tags/${encodeURIComponent(parsed.tag)}`,
-      { headers: { ...baseHeaders, Accept: 'application/vnd.github+json' } }
-    );
-    if (!releaseRes.ok) {
-      res.status(releaseRes.status === 404 ? 404 : 502).json({
-        error: 'GitHub release bilgisi alınamadı. Repo veya GITHUB_TOKEN izinlerini kontrol edin.',
-      });
-      return true;
-    }
-    const releaseData = (await releaseRes.json()) as {
-      assets?: Array<{ name?: string; url?: string }>;
-    };
-    const match = releaseData.assets?.find((a) => a.name === parsed.filename && a.url);
-    if (!match?.url || !parseGitHubReleaseUrl(match.url)) {
-      res.status(404).json({ error: 'Release içinde belirtilen kurulum dosyası bulunamadı.' });
-      return true;
-    }
-    assetApiUrl = match.url;
+  if (!parseGitHubReleaseUrl(assetApiUrl)) {
+    res.status(404).json({ error: 'Release içinde geçerli bir kurulum dosyası bulunamadı.' });
+    return true;
   }
 
   // Request asset with manual redirect so GITHUB_TOKEN is NEVER forwarded to signed storage URLs
   const assetRes = await fetch(assetApiUrl, {
-    headers: { ...baseHeaders, Accept: 'application/octet-stream' },
+    headers: {
+      Authorization: `Bearer ${githubToken}`,
+      'User-Agent': 'duman-server',
+      'X-GitHub-Api-Version': '2022-11-28',
+      Accept: 'application/octet-stream',
+    },
     redirect: 'manual',
   });
 
@@ -1614,9 +1702,10 @@ async function proxyPrivateGitHubRelease(
     return true;
   }
 
+  const safeName = downloadFilename.toLowerCase().endsWith('.exe') ? path.basename(downloadFilename) : 'Duman-Setup.exe';
   const contentLength = downloadRes.headers.get('content-length');
   res.setHeader('Content-Type', 'application/octet-stream');
-  res.setHeader('Content-Disposition', 'attachment; filename="Duman-Setup.exe"');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
   if (contentLength) {
     res.setHeader('Content-Length', contentLength);
   }
@@ -1637,6 +1726,66 @@ async function proxyPrivateGitHubRelease(
   return true;
 }
 
+async function proxyPrivateGitHubRelease(
+  externalUrl: string,
+  githubToken: string,
+  res: Response
+): Promise<boolean> {
+  const parsed = parseGitHubReleaseUrl(externalUrl);
+  if (!parsed) return false;
+
+  if (parsed.kind === 'asset') {
+    return await streamGitHubAsset(parsed.apiUrl, 'Duman-Setup.exe', githubToken, res);
+  }
+
+  // Always prefer the latest GitHub release so updates work without updating DESKTOP_EXE_URL every time
+  const latest = await fetchLatestGitHubRelease(parsed.owner, parsed.repo, parsed.filename, true);
+  if (latest?.assetApiUrl) {
+    return await streamGitHubAsset(
+      latest.assetApiUrl,
+      latest.assetName || 'Duman-Setup.exe',
+      githubToken,
+      res
+    );
+  }
+
+  if (parsed.kind === 'latest') {
+    res.status(404).json({
+      error: 'En son GitHub release içinde kurulum dosyası (.exe) bulunamadı.',
+    });
+    return true;
+  }
+
+  const releaseRes = await fetch(
+    `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/tags/${encodeURIComponent(parsed.tag)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${githubToken}`,
+        'User-Agent': 'duman-server',
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    }
+  );
+  if (!releaseRes.ok) {
+    res.status(releaseRes.status === 404 ? 404 : 502).json({
+      error: 'GitHub release bilgisi alınamadı. Repo veya GITHUB_TOKEN izinlerini kontrol edin.',
+    });
+    return true;
+  }
+  const releaseData = (await releaseRes.json()) as {
+    assets?: Array<{ name?: string; url?: string; browser_download_url?: string }>;
+  };
+  const match = Array.isArray(releaseData.assets)
+    ? pickBestExeAsset(releaseData.assets, parsed.filename)
+    : null;
+  if (!match?.apiUrl) {
+    res.status(404).json({ error: 'Release içinde belirtilen kurulum dosyası bulunamadı.' });
+    return true;
+  }
+  return await streamGitHubAsset(match.apiUrl, match.name, githubToken, res);
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
@@ -1645,7 +1794,7 @@ app.get('/api/health', (_req, res) => {
     livekitUrl: LIVEKIT_CONFIGURED ? LIVEKIT_URL : null,
     turnConfigured: getIceServersConfig().turnConfigured,
     database: SUPABASE_CONFIGURED ? (supabaseReady ? 'supabase' : 'supabase-pending') : 'local',
-    desktopExeAvailable: Boolean(getValidatedDesktopExeUrl() || findLocalDesktopExe()),
+    desktopExeAvailable: Boolean(getValidatedDesktopExeUrl() || process.env.GITHUB_REPO || findLocalDesktopExe()),
   });
 });
 
@@ -1658,6 +1807,19 @@ function normalizeSemver(raw: string): string | null {
   const cleaned = raw.trim().replace(/^(desktop-)?v/i, '');
   if (!/^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/.test(cleaned)) return null;
   return cleaned;
+}
+
+function compareSemver(aRaw: string, bRaw: string): number {
+  const a = (normalizeSemver(aRaw) || '0.0.0').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const b = (normalizeSemver(bRaw) || '0.0.0').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(a.length, b.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x > y) return 1;
+    if (x < y) return -1;
+  }
+  return 0;
 }
 
 function readBundledDesktopVersion(): string {
@@ -1676,75 +1838,56 @@ function readBundledDesktopVersion(): string {
   return '1.0.0';
 }
 
-let cachedLatestDesktopVersion: { version: string; notes: string; fetchedAt: number } | null = null;
-
-app.get('/api/desktop/latest-version', async (_req, res) => {
+app.get('/api/desktop/latest-version', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
   const externalUrl = getValidatedDesktopExeUrl();
-  const downloadAvailable = Boolean(externalUrl || findLocalDesktopExe());
-
-  const envVersionRaw = (process.env.DESKTOP_LATEST_VERSION || '').trim();
   const envNotes = (process.env.DESKTOP_RELEASE_NOTES || '').trim();
+  const envVersionRaw = (process.env.DESKTOP_LATEST_VERSION || '').trim();
   const envVersion = envVersionRaw ? normalizeSemver(envVersionRaw) : null;
+  const ghRepo = getGitHubRepoFromEnvOrUrl(externalUrl);
+  const bundledVersion = readBundledDesktopVersion();
+
+  let ghRelease: CachedGitHubLatestRelease | null = null;
+  if (ghRepo) {
+    ghRelease = await fetchLatestGitHubRelease(
+      ghRepo.owner,
+      ghRepo.repo,
+      ghRepo.filename,
+      forceRefresh
+    );
+  }
+
+  const downloadAvailable = Boolean(
+    ghRelease?.assetBrowserUrl || externalUrl || findLocalDesktopExe()
+  );
+
+  // Pick the best version source: prefer live GitHub Release when available so older env vars cannot pin updates
+  if (ghRelease && (!envVersion || compareSemver(ghRelease.version, envVersion) >= 0)) {
+    res.json({
+      version: ghRelease.version,
+      downloadAvailable,
+      downloadUrl: '/api/download-desktop',
+      notes: envNotes || ghRelease.notes,
+      source: 'github',
+      assetName: ghRelease.assetName,
+    });
+    return;
+  }
+
   if (envVersion) {
     res.json({
       version: envVersion,
       downloadAvailable,
       downloadUrl: '/api/download-desktop',
       notes: envNotes,
+      source: 'env',
     });
     return;
   }
 
-  // If DESKTOP_EXE_URL points to a GitHub release, try checking latest tag automatically (cached 5 min)
   const parsedGh = externalUrl ? parseGitHubReleaseUrl(externalUrl) : null;
-  const githubToken = (process.env.GITHUB_TOKEN || '').trim();
-
   if (parsedGh && parsedGh.kind === 'download') {
-    const now = Date.now();
-    if (cachedLatestDesktopVersion && now - cachedLatestDesktopVersion.fetchedAt < 5 * 60 * 1000) {
-      res.json({
-        version: cachedLatestDesktopVersion.version,
-        downloadAvailable,
-        downloadUrl: '/api/download-desktop',
-        notes: envNotes || cachedLatestDesktopVersion.notes,
-      });
-      return;
-    }
-
-    const headers: Record<string, string> = {
-      'User-Agent': 'mini-discord-server',
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-    };
-    if (githubToken) {
-      headers.Authorization = `Bearer ${githubToken}`;
-    }
-
-    try {
-      const ghRes = await fetch(
-        `https://api.github.com/repos/${encodeURIComponent(parsedGh.owner)}/${encodeURIComponent(parsedGh.repo)}/releases/latest`,
-        { headers }
-      );
-      if (ghRes.ok) {
-        const ghData = (await ghRes.json()) as { tag_name?: string; body?: string };
-        const tagVer = ghData.tag_name ? normalizeSemver(ghData.tag_name) : null;
-        if (tagVer) {
-          const notes = typeof ghData.body === 'string' ? ghData.body.trim().slice(0, 500) : '';
-          cachedLatestDesktopVersion = { version: tagVer, notes, fetchedAt: now };
-          res.json({
-            version: tagVer,
-            downloadAvailable,
-            downloadUrl: '/api/download-desktop',
-            notes: envNotes || notes,
-          });
-          return;
-        }
-      }
-    } catch {
-      // Fallback to tag parsed from DESKTOP_EXE_URL or desktop/package.json
-    }
-
     const fromTag = normalizeSemver(parsedGh.tag);
     if (fromTag) {
       res.json({
@@ -1752,26 +1895,33 @@ app.get('/api/desktop/latest-version', async (_req, res) => {
         downloadAvailable,
         downloadUrl: '/api/download-desktop',
         notes: envNotes,
+        source: 'tag-url',
       });
       return;
     }
   }
 
   res.json({
-    version: readBundledDesktopVersion(),
+    version: bundledVersion,
     downloadAvailable,
     downloadUrl: '/api/download-desktop',
     notes: envNotes,
+    source: 'desktop-package',
   });
 });
 
 app.get('/api/download-desktop', async (_req, res) => {
   const externalUrl = getValidatedDesktopExeUrl();
   const githubToken = (process.env.GITHUB_TOKEN || '').trim();
+  const ghRepo = getGitHubRepoFromEnvOrUrl(externalUrl);
 
-  if (externalUrl && githubToken && parseGitHubReleaseUrl(externalUrl)) {
+  if (ghRepo && githubToken) {
     try {
-      const handled = await proxyPrivateGitHubRelease(externalUrl, githubToken, res);
+      const targetUrl =
+        externalUrl && parseGitHubReleaseUrl(externalUrl)
+          ? externalUrl
+          : `https://github.com/${ghRepo.owner}/${ghRepo.repo}/releases/latest/download/Duman-Setup.exe`;
+      const handled = await proxyPrivateGitHubRelease(targetUrl, githubToken, res);
       if (handled) return;
     } catch {
       if (!res.headersSent) {
@@ -1779,6 +1929,17 @@ app.get('/api/download-desktop', async (_req, res) => {
           error: 'GitHub üzerinden masaüstü kurulum dosyası alınırken bir hata oluştu.',
         });
       }
+      return;
+    }
+  }
+
+  // For public GitHub repos, dynamically redirect to the newest release .exe asset
+  if (ghRepo) {
+    const latest = await fetchLatestGitHubRelease(ghRepo.owner, ghRepo.repo, ghRepo.filename, true);
+    if (latest?.assetBrowserUrl && isAllowedGitHubAssetRedirect(latest.assetBrowserUrl)) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.redirect(302, latest.assetBrowserUrl);
       return;
     }
   }

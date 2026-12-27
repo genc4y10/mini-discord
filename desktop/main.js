@@ -110,7 +110,10 @@ function fetchJson(urlStr, timeoutMs = 10000) {
       return;
     }
     const client = parsed.protocol === 'https:' ? https : http;
-    const req = client.get(parsed, { timeout: timeoutMs }, (res) => {
+    const req = client.get(
+      parsed,
+      { timeout: timeoutMs, headers: { 'User-Agent': 'Duman-Desktop' } },
+      (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         const nextUrl = validateServerUrl(new URL(res.headers.location, parsed).toString());
@@ -163,7 +166,10 @@ function downloadFileWithProgress(urlStr, destPath, onProgress, redirectCount = 
     }
 
     const client = parsed.protocol === 'https:' ? https : http;
-    const req = client.get(parsed, { timeout: 60000 }, (res) => {
+    const req = client.get(
+      parsed,
+      { timeout: 60000, headers: { 'User-Agent': 'Duman-Desktop' } },
+      (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         const nextUrl = new URL(res.headers.location, parsed).toString();
@@ -490,7 +496,7 @@ function createWindow() {
     }
     const currentVersion = app.getVersion();
     try {
-      const data = await fetchJson(`${SERVER_ORIGIN}/api/desktop/latest-version`);
+      const data = await fetchJson(`${SERVER_ORIGIN}/api/desktop/latest-version?refresh=1`);
       const latestVersion =
         data && typeof data.version === 'string' ? normalizeVersion(data.version) : currentVersion;
       return {
@@ -499,6 +505,7 @@ function createWindow() {
         updateAvailable: isNewerVersion(latestVersion, currentVersion),
         downloadAvailable: Boolean(data && data.downloadAvailable),
         notes: data && typeof data.notes === 'string' ? data.notes : '',
+        source: data && typeof data.source === 'string' ? data.source : '',
       };
     } catch (err) {
       return {
@@ -520,7 +527,8 @@ function createWindow() {
       return { ok: false, error: 'Güncelleme zaten indiriliyor.' };
     }
     updateDownloadInProgress = true;
-    const destPath = path.join(app.getPath('temp'), 'Duman-Setup-update.exe');
+    const tempDir = app.getPath('temp');
+    const destPath = path.join(tempDir, 'Duman-Setup-update.exe');
     const emitProgress = (payload) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('update:progress', payload);
@@ -542,16 +550,45 @@ function createWindow() {
       }
 
       emitProgress({ phase: 'installing', percent: 100 });
-      const child = spawn(destPath, ['/S'], {
-        detached: true,
-        stdio: 'ignore',
-      });
-      child.unref();
+
+      if (process.platform === 'win32') {
+        const scriptPath = path.join(tempDir, 'duman-updater.cmd');
+        const currentExePath = app.getPath('exe');
+        // Pass file paths via environment variables to avoid shell escaping/injection risks
+        const scriptLines = [
+          '@echo off',
+          'ping -n 4 127.0.0.1 >nul',
+          'start /wait "" "%DUMAN_INSTALLER%" /S',
+          'del /f /q "%DUMAN_INSTALLER%" >nul 2>&1',
+          'if exist "%DUMAN_EXE%" start "" "%DUMAN_EXE%"',
+          'del /f /q "%DUMAN_SCRIPT%" >nul 2>&1',
+        ].join('\r\n');
+        fs.writeFileSync(scriptPath, scriptLines, 'utf8');
+
+        const child = spawn(process.env.COMSPEC || 'cmd.exe', ['/d', '/c', scriptPath], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          env: {
+            ...process.env,
+            DUMAN_INSTALLER: destPath,
+            DUMAN_EXE: currentExePath,
+            DUMAN_SCRIPT: scriptPath,
+          },
+        });
+        child.unref();
+      } else {
+        const child = spawn(destPath, ['/S'], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+      }
 
       setTimeout(() => {
         isQuitting = true;
         app.quit();
-      }, 600);
+      }, 450);
       return { ok: true };
     } catch (err) {
       const msg = err && err.message ? err.message : 'Güncelleme indirilemedi.';

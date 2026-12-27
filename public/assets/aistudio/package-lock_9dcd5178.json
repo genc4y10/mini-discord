@@ -1,0 +1,10 @@
+{
+  "name": "mini-discord",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "mini-discord"
+    }
+  }
+}
