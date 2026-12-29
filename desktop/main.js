@@ -85,6 +85,170 @@ let isQuitting = false;
 let activePickerWindow = null;
 let updateDownloadInProgress = false;
 
+const MAX_EVENT_LOG_BYTES = 256 * 1024;
+const ALLOWED_SETTINGS_KEYS = new Set([
+  'themeId',
+  'audioSettings',
+  'voiceCardScale',
+  'showMembers',
+  'lastServerId',
+  'lastChannelId',
+  'lastViewMode',
+  'pendingVoice',
+]);
+
+function getStatePaths() {
+  const dir = path.join(app.getPath('userData'), 'logs');
+  return {
+    dir,
+    settingsFile: path.join(dir, 'duman-settings.log'),
+    backupFile: path.join(dir, 'duman-settings.backup.log'),
+    eventsFile: path.join(dir, 'duman-events.log'),
+  };
+}
+
+function ensureLogDir() {
+  const { dir } = getStatePaths();
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    // Ignore mkdir race errors
+  }
+}
+
+function appendEventLog(category, message, level = 'INFO') {
+  try {
+    ensureLogDir();
+    const { eventsFile } = getStatePaths();
+    const safeLevel = ['INFO', 'WARN', 'ERROR'].includes(String(level).toUpperCase())
+      ? String(level).toUpperCase()
+      : 'INFO';
+    const safeCat = String(category || 'app').replace(/[\r\n\t]+/g, ' ').slice(0, 40);
+    const safeMsg = String(message || '').replace(/[\r\n]+/g, ' ').slice(0, 400);
+    const line = `[${new Date().toISOString()}] [v${app.getVersion()}] [${safeLevel}] [${safeCat}] ${safeMsg}\n`;
+    fs.appendFileSync(eventsFile, line, 'utf8');
+
+    // Trim oldest entries when file grows past MAX_EVENT_LOG_BYTES
+    const stat = fs.statSync(eventsFile);
+    if (stat.size > MAX_EVENT_LOG_BYTES) {
+      const content = fs.readFileSync(eventsFile, 'utf8');
+      const lines = content.split('\n').filter(Boolean);
+      const kept = lines.slice(Math.max(0, lines.length - 300)).join('\n') + '\n';
+      fs.writeFileSync(eventsFile, kept, 'utf8');
+    }
+  } catch {
+    // Never crash app on log write failures
+  }
+}
+
+function readJsonFileSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function readPersistedSettings() {
+  ensureLogDir();
+  const { settingsFile, backupFile } = getStatePaths();
+  const primary = readJsonFileSafe(settingsFile);
+  if (primary) return primary;
+  const backup = readJsonFileSafe(backupFile);
+  if (backup) {
+    try {
+      fs.writeFileSync(settingsFile, JSON.stringify(backup, null, 2), 'utf8');
+      appendEventLog('settings', 'Bozulan ayar dosyası yedekten geri yüklendi.', 'WARN');
+    } catch {
+      // Keep returning backup even if restore write fails
+    }
+    return backup;
+  }
+  return {};
+}
+
+function sanitizePartialSettings(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const out = {};
+  for (const key of Object.keys(input)) {
+    if (!ALLOWED_SETTINGS_KEYS.has(key)) continue;
+    const val = input[key];
+    if (key === 'themeId' && typeof val === 'string') {
+      out.themeId = val.slice(0, 40);
+    } else if (key === 'voiceCardScale' && typeof val === 'number' && Number.isFinite(val)) {
+      out.voiceCardScale = Math.max(60, Math.min(170, Math.round(val)));
+    } else if (key === 'showMembers' && typeof val === 'boolean') {
+      out.showMembers = val;
+    } else if (key === 'lastServerId' && (typeof val === 'string' || val === null)) {
+      out.lastServerId = val ? val.slice(0, 120) : null;
+    } else if (key === 'lastChannelId' && (typeof val === 'string' || val === null)) {
+      out.lastChannelId = val ? val.slice(0, 120) : null;
+    } else if (key === 'lastViewMode' && (val === 'server' || val === 'dm')) {
+      out.lastViewMode = val;
+    } else if (key === 'audioSettings' && val && typeof val === 'object') {
+      out.audioSettings = {
+        outgoingVolume:
+          typeof val.outgoingVolume === 'number' ? Math.max(0, Math.min(2, val.outgoingVolume)) : 1,
+        incomingVolume:
+          typeof val.incomingVolume === 'number' ? Math.max(0, Math.min(2, val.incomingVolume)) : 1,
+        screenShareVolume:
+          typeof val.screenShareVolume === 'number' ? Math.max(0, Math.min(1, val.screenShareVolume)) : 0.45,
+        duckScreenAudio: typeof val.duckScreenAudio === 'boolean' ? val.duckScreenAudio : true,
+        inputDeviceId: typeof val.inputDeviceId === 'string' ? val.inputDeviceId.slice(0, 160) : '',
+        outputDeviceId: typeof val.outputDeviceId === 'string' ? val.outputDeviceId.slice(0, 160) : '',
+      };
+    } else if (key === 'pendingVoice') {
+      if (val === null) {
+        out.pendingVoice = null;
+      } else if (val && typeof val === 'object' && typeof val.channelId === 'string') {
+        out.pendingVoice = {
+          channelId: val.channelId.slice(0, 120),
+          serverId: typeof val.serverId === 'string' ? val.serverId.slice(0, 120) : null,
+          muted: Boolean(val.muted),
+          deafened: Boolean(val.deafened),
+          savedAt: typeof val.savedAt === 'number' && Number.isFinite(val.savedAt) ? val.savedAt : Date.now(),
+        };
+      }
+    }
+  }
+  return out;
+}
+
+function writePersistedSettings(nextFull) {
+  ensureLogDir();
+  const { settingsFile, backupFile } = getStatePaths();
+  const tmpFile = `${settingsFile}.tmp`;
+  const payload = JSON.stringify(
+    {
+      ...nextFull,
+      lastKnownVersion: app.getVersion(),
+      updatedAt: new Date().toISOString(),
+    },
+    null,
+    2
+  );
+  fs.writeFileSync(tmpFile, payload, 'utf8');
+  if (fs.existsSync(settingsFile)) {
+    try {
+      fs.copyFileSync(settingsFile, backupFile);
+    } catch {
+      // Non-fatal backup copy error
+    }
+  }
+  fs.renameSync(tmpFile, settingsFile);
+}
+
+function mergePersistedSettings(partial) {
+  const current = readPersistedSettings();
+  const clean = sanitizePartialSettings(partial);
+  const next = { ...current, ...clean };
+  writePersistedSettings(next);
+  return next;
+}
+
 function normalizeVersion(raw) {
   if (!raw || typeof raw !== 'string') return '0.0.0';
   return raw.trim().replace(/^(desktop-)?v/i, '').split('-')[0] || '0.0.0';
@@ -493,6 +657,75 @@ function createWindow() {
   ipcMain.removeHandler('update:get-version');
   ipcMain.removeHandler('update:check');
   ipcMain.removeHandler('update:install');
+  ipcMain.removeHandler('state:load-settings');
+  ipcMain.removeHandler('state:save-settings');
+  ipcMain.removeHandler('state:append-log');
+  ipcMain.removeHandler('state:get-log-summary');
+
+  ipcMain.handle('state:load-settings', (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return { settings: {}, settingsPath: '', eventsPath: '' };
+    }
+    const { settingsFile, eventsFile } = getStatePaths();
+    return {
+      settings: readPersistedSettings(),
+      settingsPath: settingsFile,
+      eventsPath: eventsFile,
+    };
+  });
+
+  ipcMain.handle('state:save-settings', (event, partial) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return { ok: false };
+    }
+    try {
+      const next = mergePersistedSettings(partial);
+      if (partial && typeof partial === 'object') {
+        const changed = Object.keys(sanitizePartialSettings(partial));
+        if (changed.includes('themeId')) {
+          appendEventLog('settings', `Tema güncellendi: ${next.themeId}`);
+        } else if (changed.includes('voiceCardScale')) {
+          appendEventLog('settings', `Ses kutusu boyutu güncellendi: %${next.voiceCardScale}`);
+        } else if (changed.includes('pendingVoice')) {
+          appendEventLog(
+            'voice',
+            next.pendingVoice
+              ? `Güncelleme için sesli lobi kaydedildi: ${next.pendingVoice.channelId}`
+              : 'Bekleyen sesli lobi kaydı temizlendi.'
+          );
+        }
+      }
+      return { ok: true, settings: next };
+    } catch (err) {
+      appendEventLog('settings', `Ayar kaydedilemedi: ${err?.message || err}`, 'ERROR');
+      return { ok: false };
+    }
+  });
+
+  ipcMain.handle('state:append-log', (event, entry) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return { ok: false };
+    if (entry && typeof entry === 'object') {
+      appendEventLog(entry.category, entry.message, entry.level);
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle('state:get-log-summary', (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return { settingsPath: '', eventsPath: '', recentLines: [] };
+    }
+    const { settingsFile, eventsFile } = getStatePaths();
+    let recentLines = [];
+    try {
+      if (fs.existsSync(eventsFile)) {
+        const content = fs.readFileSync(eventsFile, 'utf8');
+        recentLines = content.split('\n').filter(Boolean).slice(-60);
+      }
+    } catch {
+      recentLines = [];
+    }
+    return { settingsPath: settingsFile, eventsPath: eventsFile, recentLines };
+  });
 
   ipcMain.handle('update:get-version', (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return '0.0.0';
@@ -528,7 +761,7 @@ function createWindow() {
     }
   });
 
-  ipcMain.handle('update:install', async (event) => {
+  ipcMain.handle('update:install', async (event, resumeState) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) {
       return { ok: false, error: 'Yetkisiz istek.' };
     }
@@ -545,6 +778,29 @@ function createWindow() {
     };
 
     try {
+      // Snapshot current settings & active voice lobby before installing update
+      const pendingVoice =
+        resumeState && typeof resumeState === 'object' && typeof resumeState.channelId === 'string'
+          ? {
+              channelId: resumeState.channelId.slice(0, 120),
+              serverId:
+                typeof resumeState.serverId === 'string' ? resumeState.serverId.slice(0, 120) : null,
+              muted: Boolean(resumeState.muted),
+              deafened: Boolean(resumeState.deafened),
+              savedAt: Date.now(),
+            }
+          : null;
+      const before = readPersistedSettings();
+      writePersistedSettings({
+        ...before,
+        lastUpdatedFromVersion: app.getVersion(),
+        pendingVoice,
+      });
+      appendEventLog(
+        'update',
+        `Güncelleme başlatıldı (mevcut: v${app.getVersion()}${pendingVoice ? `, aktif lobi: ${pendingVoice.channelId}` : ''}).`
+      );
+
       emitProgress({ phase: 'downloading', percent: 0, downloadedBytes: 0, totalBytes: 0 });
       await downloadFileWithProgress(
         `${SERVER_ORIGIN}/api/download-desktop`,
@@ -554,11 +810,13 @@ function createWindow() {
 
       if (!isValidWindowsExecutable(destPath)) {
         fs.unlink(destPath, () => {});
+        appendEventLog('update', 'İndirilen kurulum dosyası doğrulanamadı.', 'ERROR');
         emitProgress({ phase: 'error', percent: 0, message: 'İndirilen kurulum dosyası doğrulanamadı.' });
         return { ok: false, error: 'İndirilen kurulum dosyası doğrulanamadı.' };
       }
 
       emitProgress({ phase: 'installing', percent: 100 });
+      appendEventLog('update', 'Yeni sürüm indirildi, sessiz kurulum ve yeniden başlatma tetikleniyor.');
 
       if (process.platform === 'win32') {
         const scriptPath = path.join(tempDir, 'duman-updater.cmd');
@@ -735,6 +993,21 @@ function createWindow() {
 
 app.whenReady().then(() => {
   app.setAppUserModelId('com.duman.desktop');
+  try {
+    const existing = readPersistedSettings();
+    const curVer = app.getVersion();
+    if (existing.lastKnownVersion && existing.lastKnownVersion !== curVer) {
+      appendEventLog(
+        'update',
+        `Sürüm güncellendi: v${existing.lastKnownVersion} -> v${curVer}. Kaydedilen ayarlar korundu.`
+      );
+    } else {
+      appendEventLog('app', `Duman başlatıldı (v${curVer}).`);
+    }
+    writePersistedSettings(existing);
+  } catch {
+    // Non-fatal startup log
+  }
   setupPermissions();
   createTray();
   createWindow();

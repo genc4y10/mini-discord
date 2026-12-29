@@ -2,6 +2,7 @@ interface AvatarProps {
   name: string;
   color: string;
   size?: 'xs' | 'sm' | 'md' | 'lg';
+  pixelSize?: number;
   online?: boolean;
   showPresence?: boolean;
 }
@@ -21,12 +22,28 @@ function getInitials(name: string): string {
   return name.trim().slice(0, 2).toUpperCase() || '?';
 }
 
-export function Avatar({ name, color, size = 'md', online = false, showPresence = false }: AvatarProps) {
+export function Avatar({
+  name,
+  color,
+  size = 'md',
+  pixelSize,
+  online = false,
+  showPresence = false,
+}: AvatarProps) {
+  const customStyle = pixelSize
+    ? {
+        backgroundColor: color,
+        width: `${Math.round(pixelSize)}px`,
+        height: `${Math.round(pixelSize)}px`,
+        fontSize: `${Math.max(10, Math.round(pixelSize * 0.36))}px`,
+      }
+    : { backgroundColor: color };
+
   return (
     <div className="relative shrink-0 inline-flex">
       <div
-        className={`${SIZE_CLASSES[size]} rounded-full flex items-center justify-center font-semibold text-white select-none`}
-        style={{ backgroundColor: color }}
+        className={`${pixelSize ? '' : SIZE_CLASSES[size]} rounded-full flex items-center justify-center font-semibold text-white select-none`}
+        style={customStyle}
         aria-hidden="true"
       >
         {getInitials(name)}

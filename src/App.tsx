@@ -40,7 +40,14 @@ import {
   ProfileModal,
 } from './components/Modals';
 import { ThemeModal } from './components/ThemePicker';
-import { applyTheme, getStoredThemeId, type ThemeId } from './lib/themes';
+import { applyTheme, getStoredThemeId, isValidThemeId, type ThemeId } from './lib/themes';
+import {
+  appendAppLog,
+  loadPersistedSettings,
+  savePersistedSettings,
+  savePersistedSettingsAsync,
+  type PendingVoiceResume,
+} from './lib/settingsStore';
 import { apiFetch } from './lib/api';
 import type {
   Attachment,
@@ -169,9 +176,23 @@ export default function App() {
     | { type: 'audio-settings' }
   >(null);
 
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+
+  const settingsHydratedRef = useRef(false);
+  const pendingVoiceRef = useRef<PendingVoiceResume | null>(null);
+  const restoredNavRef = useRef<{
+    lastServerId?: string | null;
+    lastChannelId?: string | null;
+    lastViewMode?: 'server' | 'dm';
+  } | null>(null);
+
   const handleChangeTheme = useCallback((next: ThemeId) => {
     setThemeId(next);
     applyTheme(next);
+    if (settingsHydratedRef.current) {
+      savePersistedSettings({ themeId: next });
+      appendAppLog('settings', `Tema değiştirildi: ${next}`);
+    }
   }, []);
 
   const socketRef = useRef<Socket | null>(null);
@@ -195,6 +216,7 @@ export default function App() {
   const pendingIceCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const signalQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
   const peerScreenStreamIdsRef = useRef<Map<string, string>>(new Map());
+  const peerVoiceStreamIdsRef = useRef<Map<string, string>>(new Map());
   const iceServersRef = useRef<RTCIceServer[]>(FALLBACK_ICE_SERVERS);
   const remoteAudioContainerRef = useRef<HTMLDivElement | null>(null);
   const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
@@ -317,6 +339,9 @@ export default function App() {
       localStorage.setItem('duman_audio_settings', JSON.stringify(audioSettings));
     } catch {
       // Ignore storage access errors
+    }
+    if (settingsHydratedRef.current) {
+      savePersistedSettings({ audioSettings });
     }
     const ctx = audioCtxRef.current;
     const now = ctx?.currentTime ?? 0;
@@ -461,6 +486,78 @@ export default function App() {
       .finally(() => setCheckingSession(false));
   }, []);
 
+  // Hydrate theme, audio, layout, navigation, and pending voice lobby from persistent log file
+  useEffect(() => {
+    let active = true;
+    void loadPersistedSettings().then(({ settings, source }) => {
+      if (!active) return;
+      if (settings.themeId && isValidThemeId(settings.themeId)) {
+        setThemeId(settings.themeId);
+        applyTheme(settings.themeId);
+      }
+      if (settings.audioSettings) {
+        setAudioSettings({
+          outgoingVolume: Math.max(0, Math.min(2, settings.audioSettings.outgoingVolume ?? 1)),
+          incomingVolume: Math.max(0, Math.min(2, settings.audioSettings.incomingVolume ?? 1)),
+          screenShareVolume: Math.max(0, Math.min(1, settings.audioSettings.screenShareVolume ?? 0.45)),
+          duckScreenAudio:
+            typeof settings.audioSettings.duckScreenAudio === 'boolean'
+              ? settings.audioSettings.duckScreenAudio
+              : true,
+          inputDeviceId:
+            typeof settings.audioSettings.inputDeviceId === 'string'
+              ? settings.audioSettings.inputDeviceId
+              : '',
+          outputDeviceId:
+            typeof settings.audioSettings.outputDeviceId === 'string'
+              ? settings.audioSettings.outputDeviceId
+              : '',
+        });
+      }
+      if (typeof settings.showMembers === 'boolean') {
+        setShowMembers(settings.showMembers);
+      }
+      restoredNavRef.current = {
+        lastServerId: settings.lastServerId ?? null,
+        lastChannelId: settings.lastChannelId ?? null,
+        lastViewMode: settings.lastViewMode,
+      };
+      if (
+        settings.pendingVoice &&
+        typeof settings.pendingVoice.channelId === 'string' &&
+        Date.now() - settings.pendingVoice.savedAt < 15 * 60 * 1000
+      ) {
+        pendingVoiceRef.current = settings.pendingVoice;
+      } else if (settings.pendingVoice) {
+        // Drop stale pending voice records older than 15 minutes
+        savePersistedSettings({ pendingVoice: null });
+      }
+      settingsHydratedRef.current = true;
+      setSettingsLoaded(true);
+      appendAppLog(
+        'app',
+        `Ayarlar yüklendi (${source === 'desktop-log' ? 'kayıt dosyası' : 'tarayıcı'}).`
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!settingsHydratedRef.current) return;
+    savePersistedSettings({ showMembers });
+  }, [showMembers]);
+
+  useEffect(() => {
+    if (!settingsHydratedRef.current || !token) return;
+    savePersistedSettings({
+      lastServerId: selectedServerId,
+      lastChannelId: selectedChannelId,
+      lastViewMode: viewMode,
+    });
+  }, [selectedServerId, selectedChannelId, viewMode, token]);
+
   // Load workspace after auth
   const loadWorkspace = useCallback(async (authToken: string) => {
     const [srvRes, dmRes] = await Promise.all([
@@ -477,14 +574,44 @@ export default function App() {
     setVoiceRooms(srvRes.voiceRooms);
     setDmConversations(dmRes.conversations);
 
+    const restored = restoredNavRef.current;
+    restoredNavRef.current = null;
+
+    if (
+      restored?.lastViewMode === 'dm' &&
+      restored.lastChannelId &&
+      dmRes.conversations.some((d) => d.channelId === restored.lastChannelId)
+    ) {
+      setViewMode('dm');
+      setSelectedChannelId(restored.lastChannelId);
+      if (srvRes.servers.length > 0) {
+        const preferredServer =
+          restored.lastServerId && srvRes.servers.some((s) => s.id === restored.lastServerId)
+            ? restored.lastServerId
+            : srvRes.servers[0].id;
+        setSelectedServerId(preferredServer);
+      }
+      return;
+    }
+
     if (srvRes.servers.length > 0) {
+      const targetServer =
+        (restored?.lastServerId && srvRes.servers.find((s) => s.id === restored.lastServerId)) ||
+        srvRes.servers[0];
+
       setSelectedServerId((prev) => {
         if (prev && srvRes.servers.some((s) => s.id === prev)) return prev;
-        return srvRes.servers[0].id;
+        return targetServer.id;
       });
       setSelectedChannelId((prev) => {
         if (prev) return prev;
-        const firstText = srvRes.servers[0].channels.find((c) => c.type === 'text');
+        if (
+          restored?.lastChannelId &&
+          targetServer.channels.some((c) => c.id === restored.lastChannelId)
+        ) {
+          return restored.lastChannelId;
+        }
+        const firstText = targetServer.channels.find((c) => c.type === 'text');
         return firstText?.id ?? null;
       });
     }
@@ -654,16 +781,28 @@ export default function App() {
   );
 
   const tuneScreenVideoSender = useCallback((sender: RTCRtpSender) => {
-    if (sender.track?.kind !== 'video') return;
+    const track = sender.track;
+    if (!track) return;
     try {
       const params = sender.getParameters();
       if (!params.encodings || params.encodings.length === 0) {
         params.encodings = [{}];
       }
-      params.encodings[0].maxBitrate = 2_500_000;
-      params.encodings[0].maxFramerate = 30;
-      (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
-        'maintain-resolution';
+      if (track.kind === 'video') {
+        // Balanced preference avoids encoder keyframe storms / black-frame flickers
+        // when screen video and loopback audio compete for upload bandwidth.
+        params.encodings[0].maxBitrate = 1_800_000;
+        params.encodings[0].maxFramerate = 30;
+        (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).priority = 'medium';
+        (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).networkPriority = 'medium';
+        (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
+          'balanced';
+      } else if (track.kind === 'audio') {
+        // Keep loopback system audio capped so music/game bursts don't starve video or voice.
+        params.encodings[0].maxBitrate = 96_000;
+        (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).priority = 'low';
+        (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).networkPriority = 'low';
+      }
       void sender.setParameters(params).catch(() => undefined);
     } catch {
       // Ignore browsers that restrict sender parameter overrides
@@ -867,6 +1006,7 @@ export default function App() {
       signalQueuesRef.current.delete(targetSocketId);
       screenSendersRef.current.delete(targetSocketId);
       peerScreenStreamIdsRef.current.delete(targetSocketId);
+      peerVoiceStreamIdsRef.current.delete(targetSocketId);
 
       const pc = peerConnectionsRef.current.get(targetSocketId);
       if (pc) {
@@ -933,6 +1073,8 @@ export default function App() {
       signalQueuesRef.current.clear();
       peerMetaRef.current.clear();
       screenSendersRef.current.clear();
+      peerScreenStreamIdsRef.current.clear();
+      peerVoiceStreamIdsRef.current.clear();
       setRemoteScreenStreams({});
       setPeerStates({});
 
@@ -980,7 +1122,16 @@ export default function App() {
       const localAudioTracks = localStreamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') ?? [];
       if (localAudioTracks.length > 0 && localStreamRef.current) {
         for (const track of localAudioTracks) {
-          pc.addTrack(track, localStreamRef.current);
+          const voiceSender = pc.addTrack(track, localStreamRef.current);
+          try {
+            const params = voiceSender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+            (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).priority = 'high';
+            (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).networkPriority = 'high';
+            void voiceSender.setParameters(params).catch(() => undefined);
+          } catch {
+            // Ignore browsers restricting audio sender priority
+          }
         }
       } else {
         try {
@@ -1017,13 +1168,17 @@ export default function App() {
         // Non-fatal STUN/TURN candidate probe failure
       };
 
-      const attachAudioTrack = (stream: MediaStream, track: MediaStreamTrack, isScreenAudio: boolean) => {
+      const attachAudioTrack = (track: MediaStreamTrack, isScreenAudio: boolean) => {
         const audioKey = isScreenAudio ? `${targetSocketId}:screen` : targetSocketId;
         const prevTrackId = remoteAudioTrackIdsRef.current.get(audioKey);
         if (prevTrackId === track.id && remoteAudiosRef.current.has(audioKey)) {
           return;
         }
         remoteAudioTrackIdsRef.current.set(audioKey, track.id);
+
+        // Always isolate audio into its own audio-only MediaStream so loopback
+        // audio playback and Web Audio nodes never touch the video track clock.
+        const audioOnlyStream = new MediaStream([track]);
 
         let audio = remoteAudiosRef.current.get(audioKey);
         if (!audio) {
@@ -1035,7 +1190,7 @@ export default function App() {
             remoteAudioContainerRef.current.appendChild(audio);
           }
         }
-        audio.srcObject = stream;
+        audio.srcObject = audioOnlyStream;
 
         // Route incoming audio through Web Audio mixer for gain sliders & auto-ducking.
         // Only mute the <audio> element when AudioContext is actively running to prevent silence or echo.
@@ -1046,7 +1201,7 @@ export default function App() {
               void ctx.resume().then(() => syncAudioElementRouting()).catch(() => undefined);
             }
             disconnectRemoteAudioNodes(audioKey);
-            const source = ctx.createMediaStreamSource(stream);
+            const source = ctx.createMediaStreamSource(audioOnlyStream);
             const gain = ctx.createGain();
             if (isScreenAudio) {
               gain.gain.value = deafenedRef.current ? 0 : audioSettingsRef.current.screenShareVolume;
@@ -1080,21 +1235,30 @@ export default function App() {
         const stream = event.streams[0] ?? new MediaStream([event.track]);
         if (event.track.kind === 'video') {
           peerScreenStreamIdsRef.current.set(targetSocketId, stream.id);
-          setRemoteScreenStreams((prev) =>
-            prev[targetSocketId] === stream ? prev : { ...prev, [targetSocketId]: stream }
-          );
-          event.track.onended = () => {
+          const incomingVideoTrack = event.track;
+          // Store a dedicated video-only MediaStream so audio tracks arriving/mutating
+          // on the same stream never recreate or flicker the <video> element.
+          setRemoteScreenStreams((prev) => {
+            const existing = prev[targetSocketId];
+            if (existing?.getVideoTracks()[0]?.id === incomingVideoTrack.id) {
+              return prev;
+            }
+            return { ...prev, [targetSocketId]: new MediaStream([incomingVideoTrack]) };
+          });
+          incomingVideoTrack.onended = () => {
             setRemoteScreenStreams((prev) => {
-              if (!(targetSocketId in prev)) return prev;
+              const current = prev[targetSocketId];
+              if (!current || current.getVideoTracks()[0]?.id !== incomingVideoTrack.id) return prev;
               const next = { ...prev };
               delete next[targetSocketId];
               return next;
             });
           };
           stream.onremovetrack = (ev) => {
-            if (ev.track.kind === 'video' && stream.getVideoTracks().length === 0) {
+            if (ev.track.id === incomingVideoTrack.id && stream.getVideoTracks().length === 0) {
               setRemoteScreenStreams((prev) => {
-                if (!(targetSocketId in prev)) return prev;
+                const current = prev[targetSocketId];
+                if (!current || current.getVideoTracks()[0]?.id !== incomingVideoTrack.id) return prev;
                 const next = { ...prev };
                 delete next[targetSocketId];
                 return next;
@@ -1105,11 +1269,17 @@ export default function App() {
         }
 
         const knownScreenId = peerScreenStreamIdsRef.current.get(targetSocketId);
+        const knownVoiceId = peerVoiceStreamIdsRef.current.get(targetSocketId);
         const isScreenAudio =
           stream.getVideoTracks().length > 0 ||
-          Boolean(knownScreenId && stream.id === knownScreenId);
+          Boolean(knownScreenId && stream.id === knownScreenId) ||
+          Boolean(knownVoiceId && stream.id !== knownVoiceId);
 
-        attachAudioTrack(stream, event.track, isScreenAudio);
+        if (!isScreenAudio) {
+          peerVoiceStreamIdsRef.current.set(targetSocketId, stream.id);
+        }
+
+        attachAudioTrack(event.track, isScreenAudio);
       };
 
       const scheduleIceRestart = (reason: 'failed' | 'disconnected') => {
@@ -2150,6 +2320,7 @@ export default function App() {
     setShowVoiceStage(true);
     setMobileNavOpen(false);
     void acquireWakeLock();
+    appendAppLog('voice', `Sesli odaya katılındı: ${channel.name} (${channel.id})`);
 
     socketRef.current?.emit('voice:join', {
       channelId: channel.id,
@@ -2248,6 +2419,9 @@ export default function App() {
   }
 
   function leaveVoiceChannel() {
+    if (activeVoiceChannelIdRef.current) {
+      appendAppLog('voice', `Sesli odadan ayrılındı: ${activeVoiceChannelIdRef.current}`);
+    }
     releaseWakeLock();
     stopBackgroundAudioKeepAlive();
     cleanupVoicePeers();
@@ -2256,6 +2430,80 @@ export default function App() {
     setShowVoiceStage(false);
     setMicError('');
   }
+
+  const handlePrepareUpdate = useCallback(async (): Promise<PendingVoiceResume | null> => {
+    const activeId = activeVoiceChannelIdRef.current;
+    let pendingVoice: PendingVoiceResume | null = null;
+    if (activeId) {
+      let srvId: string | null = selectedServerId;
+      for (const s of serversRef.current) {
+        if (s.channels.some((c) => c.id === activeId)) {
+          srvId = s.id;
+          break;
+        }
+      }
+      pendingVoice = {
+        channelId: activeId,
+        serverId: srvId,
+        muted: mutedRef.current,
+        deafened: deafenedRef.current,
+        savedAt: Date.now(),
+      };
+    }
+
+    await savePersistedSettingsAsync({
+      themeId,
+      audioSettings: audioSettingsRef.current,
+      showMembers,
+      lastServerId: selectedServerId,
+      lastChannelId: selectedChannelId,
+      lastViewMode: viewMode,
+      pendingVoice,
+    });
+    appendAppLog(
+      'update',
+      `Güncelleme öncesi ayarlar kaydedildi${pendingVoice ? ` (sesli lobi: ${pendingVoice.channelId})` : ''}.`
+    );
+    return pendingVoice;
+  }, [themeId, showMembers, selectedServerId, selectedChannelId, viewMode]);
+
+  // Automatically rejoin the previous voice lobby after an update restart
+  useEffect(() => {
+    if (!settingsLoaded || !token || !user || servers.length === 0 || !mySocketId) return;
+    const pending = pendingVoiceRef.current;
+    if (!pending) return;
+
+    pendingVoiceRef.current = null;
+    savePersistedSettings({ pendingVoice: null });
+
+    if (Date.now() - pending.savedAt > 15 * 60 * 1000) return;
+
+    let targetChannel: Channel | null = null;
+    for (const srv of servers) {
+      const ch = srv.channels.find((c) => c.id === pending.channelId && c.type === 'voice');
+      if (ch) {
+        targetChannel = ch;
+        break;
+      }
+    }
+    if (!targetChannel) {
+      appendAppLog('voice', `Güncelleme sonrası önceki sesli lobi bulunamadı: ${pending.channelId}`, 'WARN');
+      return;
+    }
+
+    mutedRef.current = pending.muted;
+    deafenedRef.current = pending.deafened;
+    setMuted(pending.muted);
+    setDeafened(pending.deafened);
+    setViewMode('server');
+    setSelectedServerId(targetChannel.serverId);
+
+    void joinVoiceChannelRef.current?.(targetChannel);
+    appendAppLog('voice', `Güncelleme sonrası sesli lobiye yeniden bağlanıldı: ${targetChannel.name}`);
+    setCallNotice('Önceki sesli lobiye yeniden bağlanıldı.');
+    if (callNoticeTimerRef.current) window.clearTimeout(callNoticeTimerRef.current);
+    callNoticeTimerRef.current = window.setTimeout(() => setCallNotice(''), 4200);
+  }, [settingsLoaded, token, user, servers, mySocketId]);
 
   const toggleMute = useCallback(() => {
     const next = !mutedRef.current;
@@ -2525,12 +2773,17 @@ export default function App() {
 
       try {
         screenStream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: 30, max: 30 } },
+          video: {
+            width: { ideal: 1280, max: 1920 },
+            height: { ideal: 720, max: 1080 },
+            frameRate: { ideal: 24, max: 30 },
+          },
           audio: includeAudio
             ? {
                 echoCancellation: false,
                 noiseSuppression: false,
                 autoGainControl: false,
+                channelCount: 1,
               }
             : false,
         });
@@ -2596,7 +2849,8 @@ export default function App() {
     const videoTrack = screenStream.getVideoTracks()[0];
     if (videoTrack) {
       if ('contentHint' in videoTrack) {
-        videoTrack.contentHint = 'detail';
+        // Motion hint prevents frame-freezing / flicker when sharing video or game audio.
+        videoTrack.contentHint = includeAudio ? 'motion' : 'detail';
       }
       videoTrack.onended = () => {
         stopScreenShare();
@@ -3665,6 +3919,7 @@ export default function App() {
           user={user}
           activeTheme={themeId}
           onChangeTheme={handleChangeTheme}
+          onPrepareUpdate={handlePrepareUpdate}
           onClose={() => setModal(null)}
           onSave={handleSaveProfile}
         />

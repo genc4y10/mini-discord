@@ -14,7 +14,11 @@ contextBridge.exposeInMainWorld('desktopApp', {
   reloadApp: () => ipcRenderer.send('app:reload'),
   getVersion: () => ipcRenderer.invoke('update:get-version'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
-  downloadAndInstallUpdate: () => ipcRenderer.invoke('update:install'),
+  downloadAndInstallUpdate: (resumeState) => ipcRenderer.invoke('update:install', resumeState),
+  loadSettings: () => ipcRenderer.invoke('state:load-settings'),
+  saveSettings: (partial) => ipcRenderer.invoke('state:save-settings', partial),
+  appendLog: (entry) => ipcRenderer.invoke('state:append-log', entry),
+  getLogSummary: () => ipcRenderer.invoke('state:get-log-summary'),
   onUpdateProgress: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const handler = (_event, data) => callback(data);

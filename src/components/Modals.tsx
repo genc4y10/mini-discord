@@ -13,41 +13,20 @@ import {
   Link2,
   Pencil,
   Trash2,
+  FileText,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type { Channel, ServerSummary, UserProfile } from '../types';
 import type { ThemeId } from '../lib/themes';
+import {
+  downloadLogFile,
+  getCombinedLogSummary,
+  getDesktopAppBridge,
+  type LogSummary,
+  type PendingVoiceResume,
+} from '../lib/settingsStore';
 import { ThemePickerGrid } from './ThemePicker';
-
-interface DesktopUpdateProgress {
-  phase: 'downloading' | 'installing' | 'error';
-  percent?: number;
-  downloadedBytes?: number;
-  totalBytes?: number;
-  message?: string;
-}
-
-interface DesktopUpdateCheckResult {
-  currentVersion?: string;
-  latestVersion?: string;
-  updateAvailable?: boolean;
-  downloadAvailable?: boolean;
-  notes?: string;
-  source?: string;
-  error?: string;
-}
-
-interface DesktopAppBridge {
-  isElectron?: boolean;
-  reloadApp?: () => void;
-  getVersion?: () => Promise<string>;
-  checkForUpdates?: () => Promise<DesktopUpdateCheckResult>;
-  downloadAndInstallUpdate?: () => Promise<{ ok: boolean; error?: string }>;
-  onUpdateProgress?: (cb: (data: DesktopUpdateProgress) => void) => () => void;
-}
-
-function getDesktopAppBridge(): DesktopAppBridge | undefined {
-  return (window as Window & { desktopApp?: DesktopAppBridge }).desktopApp;
-}
 
 function ModalFrame({
   title,
@@ -625,12 +604,14 @@ export function ProfileModal({
   user,
   activeTheme,
   onChangeTheme,
+  onPrepareUpdate,
   onClose,
   onSave,
 }: {
   user: UserProfile;
   activeTheme?: ThemeId;
   onChangeTheme?: (id: ThemeId) => void;
+  onPrepareUpdate?: () => Promise<PendingVoiceResume | null>;
   onClose: () => void;
   onSave: (patch: { displayName: string; statusText: string; bio: string; color: string }) => Promise<void>;
 }) {
@@ -657,6 +638,25 @@ export function ProfileModal({
   } | null>(null);
   const [updateProgress, setUpdateProgress] = useState(0);
   const [updateMessage, setUpdateMessage] = useState('');
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [logSummary, setLogSummary] = useState<LogSummary | null>(null);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+
+  useEffect(() => {
+    if (!logsOpen) return;
+    let active = true;
+    setLoadingLogs(true);
+    getCombinedLogSummary()
+      .then((summary) => {
+        if (active) setLogSummary(summary);
+      })
+      .finally(() => {
+        if (active) setLoadingLogs(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [logsOpen]);
 
   useEffect(() => {
     let active = true;
@@ -781,8 +781,10 @@ export function ProfileModal({
     if (!desktopApp?.downloadAndInstallUpdate) return;
     setUpdateState('downloading');
     setUpdateProgress(0);
+    setUpdateMessage('Ayarlar ve aktif sesli lobi kaydediliyor...');
+    const resumeState = onPrepareUpdate ? await onPrepareUpdate() : null;
     setUpdateMessage('Yeni sürüm indiriliyor...');
-    const res = await desktopApp.downloadAndInstallUpdate();
+    const res = await desktopApp.downloadAndInstallUpdate(resumeState);
     if (!res.ok) {
       setUpdateState('error');
       setUpdateMessage(res.error || 'Güncelleme kurulumu başlatılamadı.');
@@ -904,7 +906,7 @@ export function ProfileModal({
         <div className="mt-3.5 pt-3 border-t border-[#3D4557] space-y-2">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-white">Görünüm teması</h3>
-            <span className="text-[10.5px] text-[#94A0B5]">7 tema (açık &amp; koyu)</span>
+            <span className="text-[10.5px] text-[#94A0B5]">13 tema (ara ton, koyu &amp; açık)</span>
           </div>
           <ThemePickerGrid activeTheme={activeTheme} onSelect={onChangeTheme} />
         </div>
@@ -913,35 +915,52 @@ export function ProfileModal({
       <div className="mt-3.5 pt-3 border-t border-[#3D4557] space-y-2.5">
         {isElectron ? (
           <>
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="text-xs font-semibold text-white">Uygulama &amp; Güncellemeler</h3>
                 <p className="text-[11px] text-[#B0BACB] font-mono-tabular">
                   {`Yüklü: v${currentVersion || '...'}${latestServerVersion ? ` · Güncel: v${latestServerVersion}` : ''}`}
                 </p>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                {desktopApp?.reloadApp && (
-                  <button
-                    type="button"
-                    onClick={() => desktopApp.reloadApp?.()}
-                    disabled={isCheckingOrBusy}
-                    className="px-2 py-1 text-[11px] font-medium bg-[#343B4A] hover:bg-[#3D4557] disabled:opacity-60 text-[#E5EAF2] border border-[#444D61] rounded-md transition-colors"
-                  >
-                    Yenile
-                  </button>
-                )}
+              {desktopApp?.reloadApp && (
                 <button
                   type="button"
-                  onClick={handleCheckUpdates}
+                  onClick={() => desktopApp.reloadApp?.()}
                   disabled={isCheckingOrBusy}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-[#343B4A] hover:bg-[#3D4557] disabled:opacity-60 text-white border border-[#444D61] rounded-md transition-colors shrink-0"
+                  className="px-2 py-1 text-[11px] font-medium bg-[#343B4A] hover:bg-[#3D4557] disabled:opacity-60 text-[#E5EAF2] border border-[#444D61] rounded-md transition-colors shrink-0"
                 >
-                  <RefreshCw className={`w-3 h-3 ${updateState === 'checking' ? 'animate-spin' : ''}`} />
-                  <span>{updateState === 'checking' ? 'Bakılıyor...' : 'Kontrol et'}</span>
+                  Yenile
                 </button>
-              </div>
+              )}
             </div>
+
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={handleCheckUpdates}
+                disabled={isCheckingOrBusy}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#343B4A] hover:bg-[#3D4557] disabled:opacity-60 text-white border border-[#444D61] rounded-lg transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${updateState === 'checking' ? 'animate-spin' : ''}`} />
+                <span>{updateState === 'checking' ? 'Kontrol ediliyor...' : 'Güncellemeleri kontrol et'}</span>
+              </button>
+
+              {updateState === 'available' && updateInfo?.downloadAvailable && (
+                <button
+                  type="button"
+                  onClick={handleInstallUpdate}
+                  disabled={isCheckingOrBusy}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#5B73E8] hover:bg-[#4D64D8] disabled:opacity-60 text-white rounded-lg transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{`Yeni sürüme güncelle (v${updateInfo.latestVersion})`}</span>
+                </button>
+              )}
+            </div>
+
+            <p className="text-[10.5px] text-[#94A0B5] leading-snug">
+              Güncelleme sırasında ayarlarınız ve bulunduğunuz sesli lobi kayıt dosyasına alınır; uygulama açıldığında otomatik geri yüklenir.
+            </p>
 
             {latestSource === 'desktop-package' && (
               <div className="px-2.5 py-1.5 text-[11px] text-amber-100 bg-amber-500/15 border border-amber-400/35 rounded-lg leading-snug">
@@ -976,38 +995,86 @@ export function ProfileModal({
                       />
                     </div>
                     <div className="flex justify-between text-[10px] text-[#B0BACB] font-mono-tabular">
-                      <span>{updateState === 'installing' ? 'Kuruluyor...' : 'İndiriliyor'}</span>
+                      <span>{updateState === 'installing' ? 'Kuruluyor ve yeniden açılıyor...' : 'İndiriliyor'}</span>
                       <span>%{updateProgress}</span>
                     </div>
                   </div>
-                )}
-
-                {updateState === 'available' && updateInfo?.downloadAvailable && (
-                  <button
-                    type="button"
-                    onClick={handleInstallUpdate}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#5B73E8] hover:bg-[#4D64D8] text-white rounded-lg transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>İndir ve otomatik kur</span>
-                  </button>
                 )}
               </div>
             )}
           </>
         ) : (
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h3 className="text-xs font-semibold text-white">Uygulama sürümü</h3>
-              <p className="text-[11px] text-[#B0BACB]">
-                {latestServerVersion
-                  ? `Duman Web · Güncel v${latestServerVersion}`
-                  : 'Duman Web · Güncel sürüm'}
-              </p>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-xs font-semibold text-white">Uygulama sürümü</h3>
+                <p className="text-[11px] text-[#B0BACB]">
+                  {latestServerVersion
+                    ? `Duman Web · Güncel v${latestServerVersion}`
+                    : 'Duman Web · Güncel sürüm'}
+                </p>
+              </div>
+              <span className="text-[11px] font-medium text-emerald-300 shrink-0">Güncel</span>
             </div>
-            <span className="text-[11px] font-medium text-emerald-300 shrink-0">Güncel</span>
+            <button
+              type="button"
+              onClick={handleCheckUpdates}
+              disabled={isCheckingOrBusy}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#343B4A] hover:bg-[#3D4557] disabled:opacity-60 text-white border border-[#444D61] rounded-lg transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${updateState === 'checking' ? 'animate-spin' : ''}`} />
+              <span>{updateState === 'checking' ? 'Kontrol ediliyor...' : 'Güncellemeleri kontrol et'}</span>
+            </button>
+            {updateMessage && (
+              <p className="text-[11px] text-[#D1D8E5]">{updateMessage}</p>
+            )}
           </div>
         )}
+
+        <div className="pt-2 border-t border-[#3D4557]/80">
+          <button
+            type="button"
+            onClick={() => setLogsOpen((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-[11px] font-medium text-[#D1D8E5] hover:text-white transition-colors"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <FileText className="w-3.5 h-3.5 text-[#A8B8FF]" />
+              <span>Ayar ve kayıt dosyası</span>
+            </span>
+            {logsOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+
+          {logsOpen && (
+            <div className="mt-2 p-2.5 bg-[#232732] border border-[#444D61] rounded-lg space-y-2">
+              {logSummary?.settingsPath && (
+                <p className="text-[10px] text-[#94A0B5] font-mono break-all leading-snug">
+                  {logSummary.settingsPath}
+                </p>
+              )}
+              <div className="max-h-28 overflow-y-auto chat-scroll bg-[#1D212B] border border-[#343B4A] rounded-md p-2 text-[9.5px] font-mono text-[#CBD5E1] space-y-0.5 leading-snug">
+                {loadingLogs ? (
+                  <p className="text-[#94A0B5]">Kayıtlar okunuyor...</p>
+                ) : logSummary && logSummary.recentLines.length > 0 ? (
+                  logSummary.recentLines.slice(-12).map((line, idx) => (
+                    <div key={`${idx}-${line.slice(0, 18)}`} className="break-words">
+                      {line}
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-[#94A0B5]">Henüz kayıt satırı yok.</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void downloadLogFile()}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-[#343B4A] hover:bg-[#3D4557] text-[#E5EAF2] border border-[#444D61] rounded-md transition-colors"
+              >
+                <Download className="w-3 h-3" />
+                <span>Kaydı indir</span>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </ModalFrame>
   );

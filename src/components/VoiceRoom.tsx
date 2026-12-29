@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Mic,
   MicOff,
@@ -29,94 +29,36 @@ import {
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import { apiFetch, formatFileSize } from '../lib/api';
+import {
+  SETTINGS_RESTORED_EVENT,
+  savePersistedSettings,
+  type PersistedAppSettings,
+} from '../lib/settingsStore';
 import type { Attachment, Message, VoiceParticipant } from '../types';
 
-type VoiceCardSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+const MIN_VOICE_CARD_SCALE = 60;
+const MAX_VOICE_CARD_SCALE = 170;
+const DEFAULT_VOICE_CARD_SCALE = 100;
 
-const VOICE_CARD_SIZE_OPTIONS: Array<{
-  id: VoiceCardSize;
-  label: string;
-  normalGrid: string;
-  shareGrid: string;
-  normalPad: string;
-  sharePad: string;
-  normalAvatar: 'xs' | 'sm' | 'md' | 'lg';
-  shareAvatar: 'xs' | 'sm' | 'md';
-  nameClass: string;
-  statusClass: string;
-}> = [
-  {
-    id: 'xs',
-    label: 'XS',
-    normalGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(100px,1fr))] gap-1.5',
-    shareGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(98px,1fr))] gap-1.5',
-    normalPad: 'flex-col gap-1 p-2',
-    sharePad: 'flex-row gap-1.5 p-1.5',
-    normalAvatar: 'xs',
-    shareAvatar: 'xs',
-    nameClass: 'text-[11px]',
-    statusClass: 'text-[10px]',
-  },
-  {
-    id: 'sm',
-    label: 'S',
-    normalGrid: 'max-w-4xl grid grid-cols-[repeat(auto-fit,minmax(122px,1fr))] gap-2',
-    shareGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(118px,1fr))] gap-2',
-    normalPad: 'flex-col gap-1.5 p-2.5 sm:p-3',
-    sharePad: 'flex-row gap-2 p-2',
-    normalAvatar: 'sm',
-    shareAvatar: 'xs',
-    nameClass: 'text-xs',
-    statusClass: 'text-[10.5px]',
-  },
-  {
-    id: 'md',
-    label: 'M',
-    normalGrid: 'max-w-3xl grid grid-cols-[repeat(auto-fit,minmax(145px,1fr))] gap-2.5 sm:gap-3.5',
-    shareGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(135px,1fr))] gap-2',
-    normalPad: 'flex-col gap-2.5 p-3.5 sm:p-5',
-    sharePad: 'flex-row gap-2 p-2.5',
-    normalAvatar: 'md',
-    shareAvatar: 'sm',
-    nameClass: 'text-sm',
-    statusClass: 'text-xs',
-  },
-  {
-    id: 'lg',
-    label: 'L',
-    normalGrid: 'max-w-4xl grid grid-cols-[repeat(auto-fit,minmax(185px,1fr))] gap-3 sm:gap-4',
-    shareGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(168px,1fr))] gap-2.5',
-    normalPad: 'flex-col gap-3 p-5 sm:p-7',
-    sharePad: 'flex-row gap-2.5 p-3',
-    normalAvatar: 'lg',
-    shareAvatar: 'sm',
-    nameClass: 'text-[15px]',
-    statusClass: 'text-xs',
-  },
-  {
-    id: 'xl',
-    label: 'XL',
-    normalGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(230px,1fr))] gap-3.5 sm:gap-5',
-    shareGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(205px,1fr))] gap-3',
-    normalPad: 'flex-col gap-3.5 p-6 sm:p-9',
-    sharePad: 'flex-row gap-3 p-3.5',
-    normalAvatar: 'lg',
-    shareAvatar: 'md',
-    nameClass: 'text-base',
-    statusClass: 'text-xs',
-  },
-];
-
-function getInitialVoiceCardSize(): VoiceCardSize {
+function getInitialVoiceCardScale(): number {
   try {
-    const saved = localStorage.getItem('duman_voice_card_size');
-    if (saved === 'xs' || saved === 'sm' || saved === 'md' || saved === 'lg' || saved === 'xl') {
-      return saved;
+    const rawScale = localStorage.getItem('duman_voice_card_scale');
+    if (rawScale) {
+      const n = Number(rawScale);
+      if (Number.isFinite(n)) {
+        return Math.min(MAX_VOICE_CARD_SCALE, Math.max(MIN_VOICE_CARD_SCALE, Math.round(n)));
+      }
     }
+    const legacy = localStorage.getItem('duman_voice_card_size');
+    if (legacy === 'xs') return 70;
+    if (legacy === 'sm') return 85;
+    if (legacy === 'md') return 100;
+    if (legacy === 'lg') return 130;
+    if (legacy === 'xl') return 160;
   } catch {
     // Ignore storage access errors
   }
-  return 'md';
+  return DEFAULT_VOICE_CARD_SCALE;
 }
 
 export interface ScreenShareEntry {
@@ -286,7 +228,7 @@ export function VoiceStage({
   const [isExpanded, setIsExpanded] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [zoomLevel, setZoomLevel] = useState<1 | 1.5 | 2>(1);
-  const [cardSize, setCardSize] = useState<VoiceCardSize>(() => getInitialVoiceCardSize());
+  const [cardScale, setCardScale] = useState<number>(() => getInitialVoiceCardScale());
   const [chatOpen, setChatOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
@@ -306,16 +248,33 @@ export function VoiceStage({
   const onChatTypingRef = useRef(onChatTyping);
   onChatTypingRef.current = onChatTyping;
 
-  const activeCardPreset =
-    VOICE_CARD_SIZE_OPTIONS.find((opt) => opt.id === cardSize) ?? VOICE_CARD_SIZE_OPTIONS[2];
+  const scaleFactor = cardScale / 100;
+  const didMountScaleRef = useRef(false);
+
+  useEffect(() => {
+    const onSettingsRestored = (ev: Event) => {
+      const detail = (ev as CustomEvent<PersistedAppSettings>).detail;
+      if (detail && typeof detail.voiceCardScale === 'number' && Number.isFinite(detail.voiceCardScale)) {
+        const clamped = Math.min(MAX_VOICE_CARD_SCALE, Math.max(MIN_VOICE_CARD_SCALE, Math.round(detail.voiceCardScale)));
+        setCardScale(clamped);
+      }
+    };
+    window.addEventListener(SETTINGS_RESTORED_EVENT, onSettingsRestored);
+    return () => window.removeEventListener(SETTINGS_RESTORED_EVENT, onSettingsRestored);
+  }, []);
 
   useEffect(() => {
     try {
-      localStorage.setItem('duman_voice_card_size', cardSize);
+      localStorage.setItem('duman_voice_card_scale', String(cardScale));
     } catch {
       // Ignore storage access errors
     }
-  }, [cardSize]);
+    if (!didMountScaleRef.current) {
+      didMountScaleRef.current = true;
+      return;
+    }
+    savePersistedSettings({ voiceCardScale: cardScale });
+  }, [cardScale]);
 
   const unreadCount = chatOpen ? 0 : Math.max(0, chatMessages.length - seenCount);
 
@@ -412,6 +371,23 @@ export function VoiceStage({
   const activeShare =
     screenShares.find((s) => s.socketId === selectedShareId) ?? screenShares[0] ?? null;
   const activeStream = activeShare?.stream ?? null;
+  const activeVideoTrack =
+    activeStream?.getVideoTracks().find((t) => t.readyState === 'live') ??
+    activeStream?.getVideoTracks()[0] ??
+    null;
+  const activeVideoTrackId = activeVideoTrack?.id ?? '';
+
+  // Decouple <video> completely from loopback audio tracks so A/V clock drift or
+  // audio buffer underruns cannot cause black-frame flickering.
+  const videoOnlyStream = useMemo(() => {
+    if (!activeVideoTrack) return null;
+    if (activeStream && activeStream.getAudioTracks().length === 0) {
+      return activeStream;
+    }
+    return new MediaStream([activeVideoTrack]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeVideoTrackId, activeStream]);
+
   const shareIdsKey = screenShares.map((s) => s.socketId).join(',');
 
   useEffect(() => {
@@ -431,17 +407,19 @@ export function VoiceStage({
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
-    if (!activeStream) {
+    if (!videoOnlyStream) {
       if (el.srcObject) el.srcObject = null;
       return;
     }
-    if (el.srcObject !== activeStream) {
-      el.srcObject = activeStream;
+    const current = el.srcObject as MediaStream | null;
+    const currentTrackId = current?.getVideoTracks()[0]?.id ?? '';
+    if (currentTrackId !== activeVideoTrackId) {
+      el.srcObject = videoOnlyStream;
     }
     if (el.paused) {
       void el.play().catch(() => undefined);
     }
-  }, [activeStream]);
+  }, [videoOnlyStream, activeVideoTrackId]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -714,14 +692,14 @@ export function VoiceStage({
               </div>
             )}
 
-            {/* Video Container */}
+            {/* Video Container (GPU compositor isolated to avoid sibling glow flicker) */}
             <div
               className={
                 isTheater
-                  ? `relative flex-1 min-h-0 w-full flex items-center justify-center bg-black ${
+                  ? `relative isolate transform-gpu [backface-visibility:hidden] flex-1 min-h-0 w-full flex items-center justify-center bg-black ${
                       zoomLevel > 1 ? 'overflow-auto' : 'overflow-hidden'
                     }`
-                  : `relative w-full bg-[#1C2029] border border-[#444D61] rounded-2xl overflow-hidden shadow-xl flex items-center justify-center`
+                  : `relative isolate transform-gpu [backface-visibility:hidden] w-full bg-[#1C2029] border border-[#444D61] rounded-2xl overflow-hidden shadow-xl flex items-center justify-center`
               }
               onDoubleClick={toggleExpanded}
             >
@@ -730,6 +708,7 @@ export function VoiceStage({
                 autoPlay
                 playsInline
                 muted
+                disablePictureInPicture={false}
                 style={
                   zoomLevel > 1 && isTheater
                     ? { width: `${zoomLevel * 100}%`, maxWidth: 'none' }
@@ -738,9 +717,9 @@ export function VoiceStage({
                 className={
                   isTheater
                     ? zoomLevel > 1
-                      ? 'h-auto object-contain bg-black cursor-zoom-out'
-                      : 'w-full h-full max-w-full max-h-full object-contain bg-black'
-                    : 'w-full max-h-[54dvh] aspect-video object-contain bg-black cursor-pointer'
+                      ? 'h-auto object-contain bg-black cursor-zoom-out transform-gpu [backface-visibility:hidden]'
+                      : 'w-full h-full max-w-full max-h-full object-contain bg-black transform-gpu [backface-visibility:hidden]'
+                    : 'w-full max-h-[54dvh] aspect-video object-contain bg-black cursor-pointer transform-gpu [backface-visibility:hidden]'
                 }
               />
 
@@ -901,31 +880,56 @@ export function VoiceStage({
 
         {/* Participants Grid (hidden in expanded theater mode) */}
         {!isTheater && (
-          <div className="w-full flex flex-col items-center gap-2">
-            {/* 5-step card size presets */}
-            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#272C38]/85 border border-[#444D61]">
-              <span className="text-[10.5px] text-[#94A0B5] px-1.5 hidden sm:inline">Boyut</span>
-              {VOICE_CARD_SIZE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setCardSize(opt.id)}
-                  title={`Konuşma kutuları: ${opt.label}`}
-                  className={`px-2 py-0.5 rounded text-[10.5px] font-semibold transition-colors ${
-                    cardSize === opt.id
-                      ? 'bg-[#5B73E8] text-white keep-white'
-                      : 'text-[#B0BACB] hover:text-white hover:bg-[#3D4557]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+          <div className="w-full flex flex-col items-center gap-2.5">
+            {/* Smooth continuous scrollbar/slider for voice bubble scaling */}
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#272C38]/85 border border-[#444D61] w-full max-w-[260px]">
+              <button
+                type="button"
+                onClick={() => setCardScale((s) => Math.max(MIN_VOICE_CARD_SCALE, s - 10))}
+                aria-label="Konuşma kutularını küçült"
+                title="Küçült"
+                className="text-[#B0BACB] hover:text-white transition-colors shrink-0"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <input
+                type="range"
+                min={MIN_VOICE_CARD_SCALE}
+                max={MAX_VOICE_CARD_SCALE}
+                step={5}
+                value={cardScale}
+                onChange={(e) => setCardScale(Number(e.target.value))}
+                aria-label="Konuşma kutusu boyutu"
+                className="flex-1 min-w-0 h-1.5 accent-[#5B73E8] cursor-pointer"
+              />
+              <button
+                type="button"
+                onClick={() => setCardScale((s) => Math.min(MAX_VOICE_CARD_SCALE, s + 10))}
+                aria-label="Konuşma kutularını büyüt"
+                title="Büyüt"
+                className="text-[#B0BACB] hover:text-white transition-colors shrink-0"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setCardScale(DEFAULT_VOICE_CARD_SCALE)}
+                title="Varsayılana dön (%100)"
+                className="text-[10.5px] font-mono-tabular font-medium text-[#D1D8E5] hover:text-white w-9 text-right shrink-0"
+              >
+                %{cardScale}
+              </button>
             </div>
 
             <div
-              className={`w-full ${
-                activeShare ? activeCardPreset.shareGrid : activeCardPreset.normalGrid
-              }`}
+              className="w-full grid"
+              style={{
+                maxWidth: activeShare ? '1024px' : `${Math.round(760 + (scaleFactor - 1) * 480)}px`,
+                gridTemplateColumns: `repeat(auto-fit, minmax(${Math.round(
+                  (activeShare ? 132 : 148) * scaleFactor
+                )}px, 1fr))`,
+                gap: `${Math.max(6, Math.round((activeShare ? 8 : 12) * scaleFactor))}px`,
+              }}
             >
               {participants.map((p) => {
                 const isSelf = Boolean(mySocketId && p.socketId === mySocketId);
@@ -938,12 +942,25 @@ export function VoiceStage({
                   !p.reconnecting &&
                   !p.muted &&
                   speakingSocketIds.includes(p.socketId);
+                const avatarPx = activeShare
+                  ? Math.max(24, Math.min(64, Math.round(32 * scaleFactor)))
+                  : Math.max(28, Math.min(84, Math.round(44 * scaleFactor)));
+                const cardPadPx = Math.max(6, Math.round((activeShare ? 10 : 16) * scaleFactor));
+                const cardGapPx = Math.max(4, Math.round((activeShare ? 8 : 10) * scaleFactor));
+                const namePx = Math.max(11, Math.min(19, Math.round((activeShare ? 12.5 : 14) * (0.55 + scaleFactor * 0.45))));
+                const statusPx = Math.max(9.5, Math.min(13.5, Math.round(11.5 * (0.65 + scaleFactor * 0.35))));
                 return (
                 <div
                   key={p.socketId}
-                  className={`flex items-center justify-center border rounded-2xl transition-all duration-150 ${
+                  style={{
+                    padding: `${cardPadPx}px`,
+                    gap: `${cardGapPx}px`,
+                  }}
+                  className={`flex items-center justify-center border rounded-2xl transition-colors duration-150 ${
+                    activeShare ? 'flex-row' : 'flex-col'
+                  } ${
                     isSpeaking
-                      ? 'bg-[#203530] border-emerald-400 ring-2 ring-emerald-400/70 shadow-[0_0_24px_rgba(52,211,153,0.45)]'
+                      ? 'bg-[#203530] border-emerald-400 ring-2 ring-emerald-400/70 shadow-[0_0_20px_rgba(52,211,153,0.4)]'
                       : isPeerFailed
                         ? 'bg-[#2D3341] border-red-400/50'
                         : p.reconnecting
@@ -951,33 +968,35 @@ export function VoiceStage({
                           : p.screenSharing
                             ? 'bg-[#2D3341] border-emerald-400/45'
                             : 'bg-[#2D3341] border-[#444D61]'
-                  } ${activeShare ? activeCardPreset.sharePad : activeCardPreset.normalPad}`}
+                  }`}
                 >
                   <div
-                    className={`rounded-full shrink-0 transition-all duration-150 ${
+                    className={`rounded-full shrink-0 transition-shadow duration-150 ${
                       isSpeaking
-                        ? 'ring-3 ring-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.85)] scale-[1.03]'
+                        ? 'ring-2 ring-emerald-400 shadow-[0_0_14px_rgba(52,211,153,0.8)]'
                         : ''
                     }`}
                   >
                     <Avatar
                       name={p.displayName}
                       color={p.color}
-                      size={activeShare ? activeCardPreset.shareAvatar : activeCardPreset.normalAvatar}
+                      pixelSize={avatarPx}
                     />
                   </div>
                   <div className={`min-w-0 ${activeShare ? 'text-left' : 'text-center'}`}>
                     <div
-                      className={`inline-block max-w-full ${activeCardPreset.nameClass} font-medium truncate rounded-md transition-all duration-150 ${
+                      style={{ fontSize: `${namePx}px` }}
+                      className={`inline-block max-w-full font-medium truncate rounded-md transition-colors duration-150 ${
                         isSpeaking
-                          ? 'px-2.5 py-0.5 text-emerald-100 bg-emerald-500/20 border border-emerald-400/80 shadow-[0_0_16px_rgba(52,211,153,0.65)]'
+                          ? 'px-2 py-0.5 text-emerald-100 bg-emerald-500/20 border border-emerald-400/80'
                           : 'text-white border border-transparent px-1'
                       }`}
                     >
                       {p.displayName}
                     </div>
                     <div
-                      className={`${activeCardPreset.statusClass} text-[#B0BACB] mt-0.5 flex items-center gap-1 ${
+                      style={{ fontSize: `${statusPx}px` }}
+                      className={`text-[#B0BACB] mt-0.5 flex items-center gap-1 ${
                         activeShare ? 'justify-start' : 'justify-center'
                       }`}
                     >
