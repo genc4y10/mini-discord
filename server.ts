@@ -8,6 +8,8 @@ import { Readable } from 'stream';
 import multer from 'multer';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { GameLobbyManager, GameScoreStore } from './server/gameManager';
+import type { GameId } from './src/lib/gameTypes';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
@@ -1266,6 +1268,7 @@ io.on('connection', (socket) => {
 
   broadcastPresence();
   socket.emit('voice:snapshot', { rooms: getVoiceRoomsSnapshot() });
+  gameLobbyManager.registerSocket(socket, userId);
 
   socket.on('channel:join', (channelId: unknown) => {
     if (typeof channelId !== 'string') return;
@@ -1499,10 +1502,17 @@ io.on('connection', (socket) => {
       userSockets.delete(socket.id);
       if (userSockets.size === 0) {
         onlineUsers.delete(userId);
+        gameLobbyManager.handleDisconnect(userId);
       }
     }
     broadcastPresence();
   });
+});
+
+const gameScoreStore = new GameScoreStore(DATA_DIR);
+const gameLobbyManager = new GameLobbyManager(io, gameScoreStore, (uid) => {
+  const found = db.users.find((u) => u.id === uid);
+  return found ? { id: found.id, displayName: found.displayName, color: found.color } : undefined;
 });
 
 // ---------------------------------------------------------------------------
@@ -3006,6 +3016,39 @@ app.post('/api/livekit/token', requireAuth, (req: AuthedRequest, res) => {
     url: LIVEKIT_URL,
     token,
   });
+});
+
+// Games leaderboard & mini-game score submission
+const MINI_GAME_IDS = new Set<GameId>(['reflex', 'snake', 'xox', 'jump']);
+
+app.get('/api/games/leaderboard', requireAuth, (_req: AuthedRequest, res) => {
+  const leaderboard = gameScoreStore.getLeaderboard((uid) => {
+    const found = db.users.find((u) => u.id === uid);
+    return found ? { id: found.id, displayName: found.displayName, color: found.color } : undefined;
+  });
+  res.json(leaderboard);
+});
+
+app.post('/api/games/score', requireAuth, (req: AuthedRequest, res) => {
+  const rawGame = typeof req.body?.game === 'string' ? req.body.game : '';
+  if (!MINI_GAME_IDS.has(rawGame as GameId)) {
+    res.status(400).json({ error: 'Geçersiz oyun türü.' });
+    return;
+  }
+  const score = Number(req.body?.score);
+  if (!Number.isFinite(score) || score < 0 || score > 100_000) {
+    res.status(400).json({ error: 'Geçersiz skor değeri.' });
+    return;
+  }
+  const won = Boolean(req.body?.won);
+  const entry = gameScoreStore.recordScore(
+    { id: req.user!.id, displayName: req.user!.displayName, color: req.user!.color },
+    rawGame as GameId,
+    score,
+    won
+  );
+  gameLobbyManager.broadcastLeaderboard();
+  res.json({ ok: true, entry });
 });
 
 // Reject unknown API routes with JSON 404

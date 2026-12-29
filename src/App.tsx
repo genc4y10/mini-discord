@@ -14,6 +14,12 @@ import {
   PhoneCall,
   Pencil,
   Palette,
+  Gamepad2,
+  Trophy,
+  Spade,
+  Target,
+  Grid3X3,
+  Zap,
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
 import { Avatar } from './components/Avatar';
@@ -40,6 +46,14 @@ import {
   ProfileModal,
 } from './components/Modals';
 import { ThemeModal } from './components/ThemePicker';
+import { GamesHub, type GamesSection } from './components/GamesHub';
+import type { MiniGameTab } from './components/ChatIdleGames';
+import type {
+  ActiveGameClientState,
+  GameLobbySummary,
+  LeaderboardResponse,
+  MiniGameId,
+} from './lib/gameTypes';
 import { applyTheme, getStoredThemeId, isValidThemeId, type ThemeId } from './lib/themes';
 import {
   appendAppLog,
@@ -94,11 +108,20 @@ export default function App() {
   const [voiceRooms, setVoiceRooms] = useState<Record<string, VoiceParticipant[]>>({});
 
   // View selection
-  const [viewMode, setViewMode] = useState<'server' | 'dm'>('server');
+  const [viewMode, setViewMode] = useState<'server' | 'dm' | 'games'>('server');
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const [activeVoiceChannelId, setActiveVoiceChannelId] = useState<string | null>(null);
   const [showVoiceStage, setShowVoiceStage] = useState(false);
+
+  // Games & Leaderboard state
+  const [gamesSection, setGamesSection] = useState<GamesSection>('lobbies');
+  const [miniGameTab, setMiniGameTab] = useState<MiniGameTab>('reflex');
+  const [gameLobbies, setGameLobbies] = useState<GameLobbySummary[]>([]);
+  const [activeGameState, setActiveGameState] = useState<ActiveGameClientState | null>(null);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(null);
+  const [loadingLeaderboard, setLoadingLeaderboard] = useState(false);
+  const [gameError, setGameError] = useState('');
 
   // Messages for current channel
   const [messagesByChannel, setMessagesByChannel] = useState<Record<string, Message[]>>({});
@@ -551,6 +574,7 @@ export default function App() {
 
   useEffect(() => {
     if (!settingsHydratedRef.current || !token) return;
+    if (viewMode === 'games') return;
     savePersistedSettings({
       lastServerId: selectedServerId,
       lastChannelId: selectedChannelId,
@@ -616,6 +640,31 @@ export default function App() {
       });
     }
   }, []);
+
+  const refreshLeaderboard = useCallback(async () => {
+    if (!token) return;
+    setLoadingLeaderboard(true);
+    try {
+      const data = await apiFetch<LeaderboardResponse>('/api/games/leaderboard', { token });
+      setLeaderboard(data);
+    } catch {
+      // Non-fatal leaderboard fetch failure
+    } finally {
+      setLoadingLeaderboard(false);
+    }
+  }, [token]);
+
+  const handleSubmitMiniGameScore = useCallback(
+    (game: MiniGameId, score: number, won = false) => {
+      if (!token) return;
+      void apiFetch('/api/games/score', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ game, score, won }),
+      }).catch(() => undefined);
+    },
+    [token]
+  );
 
   const teardownMicPipeline = useCallback(() => {
     try {
@@ -1479,6 +1528,21 @@ export default function App() {
 
     socket.on('voice:snapshot', (payload: { rooms: Record<string, VoiceParticipant[]> }) => {
       setVoiceRooms(payload.rooms);
+    });
+
+    socket.on('games:lobbies', (payload: { lobbies: GameLobbySummary[] }) => {
+      setGameLobbies(Array.isArray(payload?.lobbies) ? payload.lobbies : []);
+    });
+
+    socket.on('games:state', (payload: ActiveGameClientState) => {
+      setActiveGameState(payload);
+      setGameError('');
+    });
+
+    socket.on('games:leaderboard-updated', (payload: LeaderboardResponse) => {
+      if (payload && payload.games && payload.overall) {
+        setLeaderboard(payload);
+      }
     });
 
     socket.on('voice:update', (payload: { channelId: string; participants: VoiceParticipant[] }) => {
@@ -2457,7 +2521,7 @@ export default function App() {
       showMembers,
       lastServerId: selectedServerId,
       lastChannelId: selectedChannelId,
-      lastViewMode: viewMode,
+      lastViewMode: viewMode === 'games' ? 'server' : viewMode,
       pendingVoice,
     });
     appendAppLog(
@@ -3153,6 +3217,30 @@ export default function App() {
           );
         })}
 
+        <div className="w-6 h-px bg-[#444D61] my-0.5 shrink-0" />
+
+        <button
+          type="button"
+          onClick={() => {
+            setViewMode('games');
+            setShowVoiceStage(false);
+            socketRef.current?.emit('games:lobbies:sync');
+            void refreshLeaderboard();
+          }}
+          title="Oyun Merkezi — Pişti, 101 Okey & Skorlar"
+          aria-label="Oyun Merkezi"
+          className={`relative w-8 h-8 md:w-9 md:h-9 lg:w-10 lg:h-10 rounded-xl lg:rounded-2xl flex items-center justify-center transition-all shrink-0 ${
+            viewMode === 'games'
+              ? 'bg-[#5B73E8] text-white keep-white ring-2 ring-white ring-offset-2 ring-offset-[#272C38] rounded-xl'
+              : 'bg-[#343B4A] hover:bg-[#464F64] text-[#A8B8FF] hover:text-white'
+          }`}
+        >
+          <Gamepad2 className="w-4 h-4 lg:w-5 lg:h-5" />
+          {gameLobbies.filter((l) => l.status === 'waiting').length > 0 && viewMode !== 'games' && (
+            <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#272C38]" />
+          )}
+        </button>
+
         <button
           type="button"
           onClick={() => setModal({ type: 'server' })}
@@ -3169,7 +3257,11 @@ export default function App() {
         {/* Sidebar Header */}
         <div className="min-h-13 shrink-0 px-2.5 lg:px-3.5 pt-[env(safe-area-inset-top)] border-b border-[#444D61] flex items-center justify-between gap-1.5">
           <span className="text-[13px] lg:text-[14.5px] font-semibold text-white truncate">
-            {viewMode === 'dm' ? 'Özel Mesajlar' : currentServer?.name ?? 'Sunucu Seç'}
+            {viewMode === 'dm'
+              ? 'Özel Mesajlar'
+              : viewMode === 'games'
+                ? 'Oyun Merkezi'
+                : currentServer?.name ?? 'Sunucu Seç'}
           </span>
           <div className="flex items-center gap-0.5 shrink-0">
             {viewMode === 'server' && currentServer && (
@@ -3195,7 +3287,88 @@ export default function App() {
 
         {/* Channel or DM List */}
         <div className="flex-1 overflow-y-auto chat-scroll p-1.5 lg:p-2.5 space-y-4">
-          {viewMode === 'dm' ? (
+          {viewMode === 'games' ? (
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <div className="px-1.5 pb-0.5 text-[11px] font-medium text-[#94A0B5]">Oyun Lobileri</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGamesSection('lobbies');
+                    setMobileNavOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs lg:text-[13px] font-medium transition-colors ${
+                    gamesSection === 'lobbies'
+                      ? 'bg-[#464F64] text-white'
+                      : 'text-[#D1D8E5] hover:bg-[#3D4557] hover:text-white'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Spade className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <span className="truncate">Pişti &amp; 101 Okey</span>
+                  </span>
+                  {gameLobbies.length > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/25 text-emerald-200 font-mono-tabular">
+                      {gameLobbies.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <div className="px-1.5 pb-0.5 text-[11px] font-medium text-[#94A0B5]">Küçük Oyunlar</div>
+                {(
+                  [
+                    { id: 'reflex', label: 'Refleks', Icon: Target },
+                    { id: 'snake', label: 'Yılan', Icon: Gamepad2 },
+                    { id: 'xox', label: 'XOX', Icon: Grid3X3 },
+                    { id: 'jump', label: 'Zıpla', Icon: Zap },
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active = gamesSection === 'mini' && miniGameTab === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setGamesSection('mini');
+                        setMiniGameTab(id);
+                        setMobileNavOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs lg:text-[13px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[#464F64] text-white'
+                          : 'text-[#D1D8E5] hover:bg-[#3D4557] hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 text-[#A8B8FF] shrink-0" />
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1">
+                <div className="px-1.5 pb-0.5 text-[11px] font-medium text-[#94A0B5]">Sıralama</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGamesSection('leaderboard');
+                    setMobileNavOpen(false);
+                    void refreshLeaderboard();
+                  }}
+                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs lg:text-[13px] font-medium transition-colors ${
+                    gamesSection === 'leaderboard'
+                      ? 'bg-[#464F64] text-white'
+                      : 'text-[#D1D8E5] hover:bg-[#3D4557] hover:text-white'
+                  }`}
+                >
+                  <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">Skor Tablosu</span>
+                </button>
+              </div>
+            </div>
+          ) : viewMode === 'dm' ? (
             <div className="space-y-1">
               <div className="px-1.5 pb-1 text-[11px] font-medium text-[#94A0B5]">Sohbetler</div>
               {dmConversations.length === 0 ? (
@@ -3614,6 +3787,126 @@ export default function App() {
                 setShowMembers((v) => !v);
               }
             }}
+          />
+        ) : viewMode === 'games' ? (
+          <GamesHub
+            currentUser={user}
+            section={gamesSection}
+            miniGameTab={miniGameTab}
+            onChangeMiniGameTab={setMiniGameTab}
+            onChangeSection={(sec) => {
+              setGamesSection(sec);
+              if (sec === 'leaderboard') void refreshLeaderboard();
+            }}
+            lobbies={gameLobbies}
+            activeGameState={activeGameState}
+            leaderboard={leaderboard}
+            loadingLeaderboard={loadingLeaderboard}
+            gameError={gameError}
+            onRefreshLeaderboard={() => void refreshLeaderboard()}
+            onScoreSubmit={handleSubmitMiniGameScore}
+            onCreateLobby={(payload) => {
+              setGameError('');
+              socketRef.current?.emit('games:lobby:create', payload, (res: { ok?: boolean; error?: string }) => {
+                if (res && !res.ok && res.error) setGameError(res.error);
+              });
+            }}
+            onJoinLobby={(lobbyId, seatIndex) => {
+              setGameError('');
+              socketRef.current?.emit(
+                'games:lobby:join',
+                { lobbyId, seatIndex },
+                (res: { ok?: boolean; error?: string }) => {
+                  if (res && !res.ok && res.error) setGameError(res.error);
+                }
+              );
+            }}
+            onSwitchSeat={(lobbyId, seatIndex) => {
+              setGameError('');
+              socketRef.current?.emit(
+                'games:lobby:switch-seat',
+                { lobbyId, seatIndex },
+                (res: { ok?: boolean; error?: string }) => {
+                  if (res && !res.ok && res.error) setGameError(res.error);
+                }
+              );
+            }}
+            onLeaveLobby={(lobbyId) => {
+              setGameError('');
+              socketRef.current?.emit('games:lobby:leave', { lobbyId });
+              setActiveGameState((cur) => (cur?.lobbyId === lobbyId ? null : cur));
+            }}
+            onStartLobby={(lobbyId, fillWithBots) => {
+              setGameError('');
+              socketRef.current?.emit(
+                'games:lobby:start',
+                { lobbyId, fillWithBots },
+                (res: { ok?: boolean; error?: string }) => {
+                  if (res && !res.ok && res.error) setGameError(res.error);
+                }
+              );
+            }}
+            onRematchLobby={(lobbyId) => {
+              setGameError('');
+              socketRef.current?.emit(
+                'games:lobby:rematch',
+                { lobbyId },
+                (res: { ok?: boolean; error?: string }) => {
+                  if (res && !res.ok && res.error) setGameError(res.error);
+                }
+              );
+            }}
+            onPistiPlay={(lobbyId, cardId) => {
+              setGameError('');
+              socketRef.current?.emit(
+                'games:pisti:play',
+                { lobbyId, cardId },
+                (res: { ok?: boolean; error?: string }) => {
+                  if (res && !res.ok && res.error) setGameError(res.error);
+                }
+              );
+            }}
+            onOkeyDraw={(lobbyId, from) => {
+              setGameError('');
+              socketRef.current?.emit(
+                'games:okey:draw',
+                { lobbyId, from },
+                (res: { ok?: boolean; error?: string }) => {
+                  if (res && !res.ok && res.error) setGameError(res.error);
+                }
+              );
+            }}
+            onOkeyOpen={(lobbyId, melds, openKind) => {
+              setGameError('');
+              socketRef.current?.emit(
+                'games:okey:open',
+                { lobbyId, melds, openKind },
+                (res: { ok?: boolean; error?: string }) => {
+                  if (res && !res.ok && res.error) setGameError(res.error);
+                }
+              );
+            }}
+            onOkeyLayoff={(lobbyId, meldId, tileId) => {
+              setGameError('');
+              socketRef.current?.emit(
+                'games:okey:layoff',
+                { lobbyId, meldId, tileId },
+                (res: { ok?: boolean; error?: string }) => {
+                  if (res && !res.ok && res.error) setGameError(res.error);
+                }
+              );
+            }}
+            onOkeyDiscard={(lobbyId, tileId) => {
+              setGameError('');
+              socketRef.current?.emit(
+                'games:okey:discard',
+                { lobbyId, tileId },
+                (res: { ok?: boolean; error?: string }) => {
+                  if (res && !res.ok && res.error) setGameError(res.error);
+                }
+              );
+            }}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
           />
         ) : activeTextChannel ? (
           <MessageArea

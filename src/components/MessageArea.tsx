@@ -16,10 +16,8 @@ import {
   UserPlus,
   Loader2,
   AtSign,
-  Gamepad2,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
-import { ChatIdleGames } from './ChatIdleGames';
 import { apiFetch, formatDateDivider, formatFileSize, formatTime } from '../lib/api';
 import type { Attachment, Channel, Message, UserProfile } from '../types';
 
@@ -78,23 +76,24 @@ export function MessageArea({
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [gamesOpen, setGamesOpen] = useState(false);
-  const [windowFocused, setWindowFocused] = useState(() =>
-    typeof document !== 'undefined' ? document.visibilityState === 'visible' : true
-  );
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const shouldStickToBottomRef = useRef(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimerRef = useRef<number | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  useEffect(() => {
-    const updateVis = () => setWindowFocused(document.visibilityState === 'visible');
-    document.addEventListener('visibilitychange', updateVis);
-    return () => document.removeEventListener('visibilitychange', updateVis);
-  }, []);
+  const scrollToBottomNow = () => {
+    const el = scrollContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      endRef.current?.scrollIntoView({ behavior: 'auto' });
+    }
+  };
 
-  // Reset transient state when switching channel
+  // Reset transient state and jump to bottom when switching channel
   useEffect(() => {
     setReplyTo(null);
     setPendingAttachment(null);
@@ -103,17 +102,23 @@ export function MessageArea({
     setReactingMessageId(null);
     setSearchOpen(false);
     setSearchQuery('');
-    setGamesOpen(false);
+    shouldStickToBottomRef.current = true;
+    scrollToBottomNow();
+    const raf = requestAnimationFrame(() => scrollToBottomNow());
+    const t = window.setTimeout(() => scrollToBottomNow(), 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
   }, [channel.id]);
 
-  // Escape closes inline search, emoji picker, games panel, or reaction popover
+  // Escape closes inline search, emoji picker, or reaction popover
   useEffect(() => {
-    if (!searchOpen && !showEmojiPicker && !reactingMessageId && !gamesOpen) return;
+    if (!searchOpen && !showEmojiPicker && !reactingMessageId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (reactingMessageId) setReactingMessageId(null);
         else if (showEmojiPicker) setShowEmojiPicker(false);
-        else if (gamesOpen) setGamesOpen(false);
         else if (searchOpen) {
           setSearchOpen(false);
           setSearchQuery('');
@@ -122,14 +127,20 @@ export function MessageArea({
     };
     window.addEventListener('keydown', onKeyDown as unknown as EventListener);
     return () => window.removeEventListener('keydown', onKeyDown as unknown as EventListener);
-  }, [searchOpen, showEmojiPicker, reactingMessageId, gamesOpen]);
+  }, [searchOpen, showEmojiPicker, reactingMessageId]);
 
-  // Auto-scroll to latest message when not filtering
+  // Always scroll to the latest message after channel load completes or new message arrives
   useEffect(() => {
-    if (!searchQuery) {
-      endRef.current?.scrollIntoView({ behavior: 'auto' });
-    }
-  }, [messages.length, channel.id, searchQuery]);
+    if (searchQuery || loadingMessages) return;
+    if (!shouldStickToBottomRef.current) return;
+    scrollToBottomNow();
+    const raf = requestAnimationFrame(() => scrollToBottomNow());
+    const t = window.setTimeout(() => scrollToBottomNow(), 60);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [messages.length, channel.id, loadingMessages, searchQuery]);
 
   const filteredMessages = searchQuery.trim()
     ? messages.filter((m) => {
@@ -277,20 +288,6 @@ export function MessageArea({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setGamesOpen((v) => !v)}
-            aria-label="Sohbet oyunları"
-            title="Sohbet oyunları ve animasyonlar"
-            className={`p-1.5 rounded-lg transition-colors ${
-              gamesOpen
-                ? 'text-white bg-[#5B73E8]/30 border border-[#5B73E8]/50'
-                : 'text-[#B0BACB] hover:text-white hover:bg-[#3D4557]'
-            }`}
-          >
-            <Gamepad2 className="w-4 h-4" />
-          </button>
-
           {channel.type !== 'dm' && onOpenInvite && (
             <button
               type="button"
@@ -321,16 +318,16 @@ export function MessageArea({
       </header>
 
       {/* Message Timeline */}
-      <div className="relative flex-1 overflow-y-auto overflow-x-hidden chat-scroll px-2.5 sm:px-4 md:px-6 py-2.5 sm:py-4">
-        {gamesOpen && filteredMessages.length > 0 && (
-          <div className="sticky top-0 z-20 flex justify-center pb-3">
-            <ChatIdleGames
-              isPaused={draft.trim().length > 0 || !windowFocused}
-              onClose={() => setGamesOpen(false)}
-              compact
-            />
-          </div>
-        )}
+      <div
+        ref={scrollContainerRef}
+        onScroll={() => {
+          const el = scrollContainerRef.current;
+          if (!el) return;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          shouldStickToBottomRef.current = distFromBottom < 120;
+        }}
+        className="relative flex-1 overflow-y-auto overflow-x-hidden chat-scroll px-2.5 sm:px-4 md:px-6 py-2.5 sm:py-4"
+      >
         {loadingMessages ? (
           <div className="space-y-4 py-4">
             {[0, 1, 2].map((i) => (
@@ -364,12 +361,6 @@ export function MessageArea({
                     : `${serverName ? `${serverName} · ` : ''}İlk mesajı göndererek sohbeti başlatabilirsin.`}
               </p>
             </div>
-            {!searchQuery && (
-              <ChatIdleGames
-                isPaused={draft.trim().length > 0 || !windowFocused}
-                onClose={gamesOpen ? () => setGamesOpen(false) : undefined}
-              />
-            )}
           </div>
         ) : (
           <div className="space-y-1">
@@ -575,6 +566,11 @@ export function MessageArea({
                                 src={safeImageUrl}
                                 alt={msg.attachment.name}
                                 referrerPolicy="no-referrer"
+                                onLoad={() => {
+                                  if (shouldStickToBottomRef.current && !searchQuery) {
+                                    scrollToBottomNow();
+                                  }
+                                }}
                                 className="max-h-72 max-w-full w-auto object-cover bg-[#232732]"
                               />
                             </a>

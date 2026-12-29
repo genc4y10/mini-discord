@@ -16,12 +16,17 @@ import {
   Trophy,
 } from 'lucide-react';
 
-type GameTab = 'idle' | 'reflex' | 'snake' | 'xox' | 'jump';
+import type { MiniGameId } from '../lib/gameTypes';
+
+export type MiniGameTab = 'idle' | MiniGameId;
 
 interface ChatIdleGamesProps {
   isPaused: boolean;
   onClose?: () => void;
   compact?: boolean;
+  activeTab?: MiniGameTab;
+  onTabChange?: (tab: MiniGameTab) => void;
+  onScoreSubmit?: (game: MiniGameId, score: number, won?: boolean) => void;
 }
 
 const SNAKE_COLS = 14;
@@ -45,7 +50,7 @@ function saveBestScore(key: string, value: number) {
   }
 }
 
-function IdleAmbientStage({ paused, onPickGame }: { paused: boolean; onPickGame: (t: GameTab) => void }) {
+function IdleAmbientStage({ paused, onPickGame }: { paused: boolean; onPickGame: (t: MiniGameTab) => void }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -167,12 +172,19 @@ function IdleAmbientStage({ paused, onPickGame }: { paused: boolean; onPickGame:
   );
 }
 
-function ReflexMiniGame({ paused }: { paused: boolean }) {
+function ReflexMiniGame({
+  paused,
+  onScoreSubmit,
+}: {
+  paused: boolean;
+  onScoreSubmit?: (game: MiniGameId, score: number, won?: boolean) => void;
+}) {
   const [running, setRunning] = useState(false);
   const [score, setScore] = useState(0);
   const [best, setBest] = useState(() => readBestScore('duman_game_reflex_best'));
   const [timeLeft, setTimeLeft] = useState(20);
   const [orb, setOrb] = useState({ x: 50, y: 50 });
+  const submittedRef = useRef(false);
 
   const moveOrb = useCallback(() => {
     setOrb({
@@ -202,7 +214,15 @@ function ReflexMiniGame({ paused }: { paused: boolean }) {
     }
   }, [score, best]);
 
+  useEffect(() => {
+    if (timeLeft === 0 && !running && score > 0 && !submittedRef.current) {
+      submittedRef.current = true;
+      onScoreSubmit?.('reflex', score, false);
+    }
+  }, [timeLeft, running, score, onScoreSubmit]);
+
   const start = () => {
+    submittedRef.current = false;
     setScore(0);
     setTimeLeft(20);
     moveOrb();
@@ -259,7 +279,13 @@ function ReflexMiniGame({ paused }: { paused: boolean }) {
 type Pt = { x: number; y: number };
 type Dir = 'up' | 'down' | 'left' | 'right';
 
-function SnakeMiniGame({ paused }: { paused: boolean }) {
+function SnakeMiniGame({
+  paused,
+  onScoreSubmit,
+}: {
+  paused: boolean;
+  onScoreSubmit?: (game: MiniGameId, score: number, won?: boolean) => void;
+}) {
   const [snake, setSnake] = useState<Pt[]>([
     { x: 6, y: 5 },
     { x: 5, y: 5 },
@@ -272,10 +298,18 @@ function SnakeMiniGame({ paused }: { paused: boolean }) {
   const [score, setScore] = useState(0);
   const [best, setBest] = useState(() => readBestScore('duman_game_snake_best'));
   const dirRef = useRef<Dir>('right');
+  const submittedRef = useRef(false);
 
   useEffect(() => {
     dirRef.current = dir;
   }, [dir]);
+
+  useEffect(() => {
+    if (gameOver && score > 0 && !submittedRef.current) {
+      submittedRef.current = true;
+      onScoreSubmit?.('snake', score, false);
+    }
+  }, [gameOver, score, onScoreSubmit]);
 
   const changeDir = useCallback((next: Dir) => {
     const cur = dirRef.current;
@@ -303,6 +337,7 @@ function SnakeMiniGame({ paused }: { paused: boolean }) {
   }, []);
 
   const start = () => {
+    submittedRef.current = false;
     const init = [
       { x: 6, y: 5 },
       { x: 5, y: 5 },
@@ -514,7 +549,13 @@ function pickBotMove(board: Array<'X' | 'O' | null>): number {
   return empty[Math.floor(Math.random() * empty.length)] ?? -1;
 }
 
-function XoxMiniGame({ paused }: { paused: boolean }) {
+function XoxMiniGame({
+  paused,
+  onScoreSubmit,
+}: {
+  paused: boolean;
+  onScoreSubmit?: (game: MiniGameId, score: number, won?: boolean) => void;
+}) {
   const [board, setBoard] = useState<Array<'X' | 'O' | null>>(() => Array(9).fill(null));
   const [wins, setWins] = useState(0);
   const [losses, setLosses] = useState(0);
@@ -528,16 +569,21 @@ function XoxMiniGame({ paused }: { paused: boolean }) {
     if (afterPlayer === 'X') {
       setBoard(next);
       setWins((w) => w + 1);
+      onScoreSubmit?.('xox', 10, true);
       return;
     }
     if (afterPlayer === 'draw') {
       setBoard(next);
+      onScoreSubmit?.('xox', 3, false);
       return;
     }
     const bot = pickBotMove(next);
     if (bot >= 0) {
       next[bot] = 'O';
-      if (checkXoxWinner(next) === 'O') setLosses((l) => l + 1);
+      if (checkXoxWinner(next) === 'O') {
+        setLosses((l) => l + 1);
+        onScoreSubmit?.('xox', 1, false);
+      }
     }
     setBoard(next);
   };
@@ -601,12 +647,19 @@ function XoxMiniGame({ paused }: { paused: boolean }) {
   );
 }
 
-function JumpMiniGame({ paused }: { paused: boolean }) {
+function JumpMiniGame({
+  paused,
+  onScoreSubmit,
+}: {
+  paused: boolean;
+  onScoreSubmit?: (game: MiniGameId, score: number, won?: boolean) => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [running, setRunning] = useState(false);
   const [gameOver, setGameOver] = useState(false);
   const [score, setScore] = useState(0);
   const [best, setBest] = useState(() => readBestScore('duman_game_jump_best'));
+  const submittedRef = useRef(false);
   const stateRef = useRef({
     y: 0,
     vy: 0,
@@ -617,6 +670,13 @@ function JumpMiniGame({ paused }: { paused: boolean }) {
     speed: 3.1,
   });
 
+  useEffect(() => {
+    if (gameOver && score > 0 && !submittedRef.current) {
+      submittedRef.current = true;
+      onScoreSubmit?.('jump', score, false);
+    }
+  }, [gameOver, score, onScoreSubmit]);
+
   const jump = useCallback(() => {
     if (!running || paused || gameOver) return;
     if (stateRef.current.y <= 0.5) {
@@ -625,6 +685,7 @@ function JumpMiniGame({ paused }: { paused: boolean }) {
   }, [running, paused, gameOver]);
 
   const start = () => {
+    submittedRef.current = false;
     stateRef.current = { y: 0, vy: 0, obsX: 340, obsW: 16, obsH: 22, score: 0, speed: 3.1 };
     setScore(0);
     setGameOver(false);
@@ -754,7 +815,7 @@ function JumpMiniGame({ paused }: { paused: boolean }) {
   );
 }
 
-const TABS: Array<{ id: GameTab; label: string; icon: typeof Gamepad2 }> = [
+const TABS: Array<{ id: MiniGameTab; label: string; icon: typeof Gamepad2 }> = [
   { id: 'idle', label: 'Animasyon', icon: Sparkles },
   { id: 'reflex', label: 'Refleks', icon: Target },
   { id: 'snake', label: 'Yılan', icon: Gamepad2 },
@@ -762,24 +823,36 @@ const TABS: Array<{ id: GameTab; label: string; icon: typeof Gamepad2 }> = [
   { id: 'jump', label: 'Zıpla', icon: Zap },
 ];
 
-export function ChatIdleGames({ isPaused, onClose, compact = false }: ChatIdleGamesProps) {
-  const [tab, setTab] = useState<GameTab>('idle');
+export function ChatIdleGames({
+  isPaused,
+  onClose,
+  compact = false,
+  activeTab,
+  onTabChange,
+  onScoreSubmit,
+}: ChatIdleGamesProps) {
+  const [internalTab, setInternalTab] = useState<MiniGameTab>(activeTab ?? 'idle');
   const [manualPause, setManualPause] = useState(false);
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: MiniGameTab) => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const paused = isPaused || manualPause;
 
   return (
     <div
       className={`w-full ${
-        compact ? 'max-w-[420px]' : 'max-w-[440px]'
+        compact ? 'max-w-[420px]' : 'max-w-[520px]'
       } rounded-2xl bg-[#2D3341] border border-[#444D61] shadow-lg overflow-hidden text-left`}
     >
       <div className="px-3 py-2 border-b border-[#3D4557] bg-[#272C38]/75 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <Gamepad2 className="w-3.5 h-3.5 text-[#A8B8FF] shrink-0" />
-          <span className="text-xs font-semibold text-white truncate">Sohbet Oyunları</span>
+          <span className="text-xs font-semibold text-white truncate">Küçük Oyunlar</span>
           {paused && (
             <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/30 whitespace-nowrap">
-              {isPaused ? 'Yazılıyor...' : 'Durdu'}
+              Durdu
             </span>
           )}
         </div>
@@ -816,7 +889,7 @@ export function ChatIdleGames({ isPaused, onClose, compact = false }: ChatIdleGa
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
                 active
                   ? 'bg-[#5B73E8] text-white keep-white'
                   : 'bg-[#343B4A] text-[#B0BACB] hover:text-white hover:bg-[#3D4557]'
@@ -829,12 +902,12 @@ export function ChatIdleGames({ isPaused, onClose, compact = false }: ChatIdleGa
         })}
       </div>
 
-      <div className="relative p-2.5 pt-1.5">
+      <div className="relative p-3 pt-2">
         {tab === 'idle' && <IdleAmbientStage paused={paused} onPickGame={setTab} />}
-        {tab === 'reflex' && <ReflexMiniGame paused={paused} />}
-        {tab === 'snake' && <SnakeMiniGame paused={paused} />}
-        {tab === 'xox' && <XoxMiniGame paused={paused} />}
-        {tab === 'jump' && <JumpMiniGame paused={paused} />}
+        {tab === 'reflex' && <ReflexMiniGame paused={paused} onScoreSubmit={onScoreSubmit} />}
+        {tab === 'snake' && <SnakeMiniGame paused={paused} onScoreSubmit={onScoreSubmit} />}
+        {tab === 'xox' && <XoxMiniGame paused={paused} onScoreSubmit={onScoreSubmit} />}
+        {tab === 'jump' && <JumpMiniGame paused={paused} onScoreSubmit={onScoreSubmit} />}
       </div>
     </div>
   );
