@@ -10,6 +10,8 @@ import {
   RefreshCw,
   Square,
   Play,
+  Camera,
+  Smartphone,
 } from 'lucide-react';
 
 export interface AudioSettings {
@@ -39,87 +41,183 @@ async function applySinkIdSafe(el: HTMLAudioElement, deviceId: string): Promise<
   }
 }
 
+export type ShareSourceMode = 'screen' | 'camera-rear' | 'camera-front';
+
 interface ShareScreenModalProps {
   onCancel: () => void;
-  onStartShare: (includeAudio: boolean) => void;
+  onStartShare: (options: { includeAudio: boolean; source: ShareSourceMode }) => void;
 }
 
 export function ShareScreenModal({ onCancel, onStartShare }: ShareScreenModalProps) {
-  const [includeAudio, setIncludeAudio] = useState(true);
+  const canScreenShare =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+  const isMobileUa =
+    typeof navigator !== 'undefined' &&
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+
+  const [source, setSource] = useState<ShareSourceMode>(() =>
+    canScreenShare && !isMobileUa ? 'screen' : canScreenShare ? 'screen' : 'camera-rear'
+  );
+  const [includeAudio, setIncludeAudio] = useState(() => !isMobileUa);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCancel]);
+
+  const sources: Array<{
+    id: ShareSourceMode;
+    label: string;
+    desc: string;
+    disabled?: boolean;
+    icon: typeof MonitorUp;
+  }> = [
+    {
+      id: 'screen',
+      label: 'Ekran',
+      desc: canScreenShare ? 'Ekran veya pencere' : 'Bu cihazda desteklenmiyor',
+      disabled: !canScreenShare,
+      icon: MonitorUp,
+    },
+    {
+      id: 'camera-rear',
+      label: 'Arka Kamera',
+      desc: 'Mobil / canlı görüntü',
+      icon: Camera,
+    },
+    {
+      id: 'camera-front',
+      label: 'Ön Kamera',
+      desc: 'Özçekim / yüz kamerası',
+      icon: Smartphone,
+    },
+  ];
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/55 backdrop-blur-[2px]"
       onClick={onCancel}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="share-screen-modal-title"
-        className="w-full max-w-md bg-[#171A21] border border-[#2B313E] rounded-2xl p-6 shadow-2xl space-y-5"
+        className="w-full max-w-[370px] bg-[#2D3341] border border-[#444D61] rounded-xl shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#4F6BF6]/20 flex items-center justify-center shrink-0">
-              <MonitorUp className="w-4 h-4 text-[#6F86FF]" />
+        <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-[#3D4557] bg-[#272C38]/80">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#5B73E8]/20 border border-[#5B73E8]/35 flex items-center justify-center shrink-0">
+              {source === 'screen' ? (
+                <MonitorUp className="w-4 h-4 text-[#A8B8FF]" />
+              ) : (
+                <Camera className="w-4 h-4 text-[#A8B8FF]" />
+              )}
             </div>
-            <h2 id="share-screen-modal-title" className="text-base font-semibold text-white">
-              Ekran veya Uygulama Paylaş
+            <h2 id="share-screen-modal-title" className="text-sm font-semibold text-white truncate">
+              {source === 'screen' ? 'Ekran Paylaşımı' : 'Kamera Paylaşımı'}
             </h2>
           </div>
           <button
             type="button"
-            aria-label="Kapat"
+            aria-label="Kapat (ESC)"
+            title="Kapat (ESC)"
             onClick={onCancel}
-            className="p-1.5 text-[#9AA4B8] hover:text-white rounded-lg hover:bg-[#252A35] transition-colors"
+            className="p-1 text-[#B0BACB] hover:text-white rounded-md hover:bg-[#3D4557] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <p className="text-sm text-[#9AA4B8] leading-relaxed">
-          Devam ettiğinizde birden fazla <strong className="text-white">ekran</strong> arasından seçim yapabilir veya yalnızca tek bir <strong className="text-white">uygulama penceresi</strong> / sekme paylaşabilirsiniz.
-        </p>
-
-        <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#111318] border border-[#2B313E] cursor-pointer hover:border-[#3A4356] transition-colors">
-          <input
-            type="checkbox"
-            checked={includeAudio}
-            onChange={(e) => setIncludeAudio(e.target.checked)}
-            className="mt-0.5 w-4 h-4 accent-[#4F6BF6] shrink-0"
-          />
-          <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-1.5 text-sm font-medium text-white">
-              {includeAudio ? (
-                <Volume2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              ) : (
-                <VolumeX className="w-4 h-4 text-[#8F9BB2] shrink-0" />
-              )}
-              <span>Ekran / uygulama sesini paylaş</span>
-            </div>
-            <p className="text-xs text-[#8F9BB2] leading-relaxed">
-              Açık olduğunda izleyenler ekranda çalan sesi duyar; biri konuşurken ekran sesi konuşmaları bastırmamak için otomatik kısılır.
-            </p>
+        <div className="p-4 space-y-3">
+          {/* Source picker */}
+          <div className="grid grid-cols-3 gap-1.5">
+            {sources.map((opt) => {
+              const Icon = opt.icon;
+              const active = source === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={opt.disabled}
+                  onClick={() => setSource(opt.id)}
+                  className={`p-2 rounded-lg border text-center flex flex-col items-center gap-1 transition-colors ${
+                    opt.disabled
+                      ? 'opacity-45 cursor-not-allowed bg-[#232732] border-[#3D4557] text-[#94A0B5]'
+                      : active
+                        ? 'bg-[#5B73E8]/20 border-[#5B73E8] text-white'
+                        : 'bg-[#232732] border-[#444D61] text-[#D1D8E5] hover:border-[#5B73E8]/60 hover:text-white'
+                  }`}
+                >
+                  <Icon className={`w-4 h-4 ${active ? 'text-[#A8B8FF]' : ''}`} />
+                  <span className="text-[11px] font-medium leading-tight">{opt.label}</span>
+                </button>
+              );
+            })}
           </div>
-        </label>
 
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="px-4 py-2 text-sm font-medium text-[#CBD3E1] bg-[#1E222B] hover:bg-[#272D3A] border border-[#2B313E] rounded-lg transition-colors"
-          >
-            Vazgeç
-          </button>
-          <button
-            type="button"
-            onClick={() => onStartShare(includeAudio)}
-            className="px-4 py-2 text-sm font-medium text-white bg-[#4F6BF6] hover:bg-[#425CE0] rounded-lg transition-colors flex items-center gap-2"
-          >
-            <MonitorUp className="w-4 h-4" />
-            <span>Ekran / Uygulama Seç</span>
-          </button>
+          {!canScreenShare && (
+            <div className="px-2.5 py-2 rounded-lg bg-amber-500/15 border border-amber-400/35 text-[11px] text-amber-100 leading-snug">
+              Bu mobil tarayıcı doğrudan ekran yakalamayı desteklemiyor. Arka veya ön kameranı paylaşarak odaya canlı görüntü aktarabilirsin.
+            </div>
+          )}
+
+          {canScreenShare && isMobileUa && source === 'screen' && (
+            <div className="px-2.5 py-2 rounded-lg bg-[#232732] border border-[#3D4557] text-[11px] text-[#B0BACB] leading-snug">
+              Cihaz ekran paylaşımını kısıtlarsa <strong>Arka Kamera</strong> veya <strong>Ön Kamera</strong> seçeneğini kullanabilirsin.
+            </div>
+          )}
+
+          <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-[#232732] border border-[#444D61] cursor-pointer hover:border-[#5B73E8]/60 transition-colors">
+            <input
+              type="checkbox"
+              checked={includeAudio}
+              onChange={(e) => setIncludeAudio(e.target.checked)}
+              className="mt-0.5 w-3.5 h-3.5 accent-[#5B73E8] shrink-0"
+            />
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-white">
+                {includeAudio ? (
+                  <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5 text-[#94A0B5] shrink-0" />
+                )}
+                <span>{source === 'screen' ? 'Ekran sesini paylaş' : 'Ortam sesini paylaş'}</span>
+              </div>
+              <p className="text-[10.5px] text-[#94A0B5] leading-snug">
+                Biri konuşurken paylaşılan ses otomatik kısılır.
+              </p>
+            </div>
+          </label>
+
+          <div className="flex items-center justify-end gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="px-3 py-1.5 text-xs font-medium text-[#D1D8E5] bg-[#343B4A] hover:bg-[#3D4557] border border-[#444D61] rounded-lg transition-colors"
+            >
+              Vazgeç
+            </button>
+            <button
+              type="button"
+              onClick={() => onStartShare({ includeAudio, source })}
+              className="px-3.5 py-1.5 text-xs font-medium text-white keep-white bg-[#5B73E8] hover:bg-[#4D64D8] rounded-lg transition-colors flex items-center gap-1.5"
+            >
+              {source === 'screen' ? (
+                <MonitorUp className="w-3.5 h-3.5" />
+              ) : (
+                <Camera className="w-3.5 h-3.5" />
+              )}
+              <span>{source === 'screen' ? 'Ekranı paylaş' : 'Kamerayı paylaş'}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -139,9 +237,8 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
   const [needsLabelsPermission, setNeedsLabelsPermission] = useState(false);
   const [deviceError, setDeviceError] = useState('');
 
-  // Mic test state
   const [micTesting, setMicTesting] = useState(false);
-  const [micLevel, setMicLevel] = useState(0); // 0 to 100
+  const [micLevel, setMicLevel] = useState(0);
   const [monitorMic, setMonitorMic] = useState(false);
   const [speakerTesting, setSpeakerTesting] = useState(false);
 
@@ -156,6 +253,17 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
   const supportsOutputSelect =
     typeof HTMLMediaElement !== 'undefined' &&
     typeof (HTMLMediaElement.prototype as SinkAudioElement).setSinkId === 'function';
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const loadDevices = useCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
@@ -274,7 +382,6 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
         setMicTesting(true);
         micTestRafRef.current = requestAnimationFrame(tick);
 
-        // Refresh device labels now that permission was granted
         void loadDevices();
       } catch {
         stopMicTest();
@@ -284,7 +391,6 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
     [loadDevices, settings.outgoingVolume, settings.outputDeviceId, stopMicTest]
   );
 
-  // Sync loopback monitor element when user toggles "Kendini dinle" or changes output device during mic test
   useEffect(() => {
     if (!micTesting || !micTestStreamRef.current) return;
     if (monitorMic) {
@@ -327,9 +433,9 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(523.25, now); // C5
-      osc.frequency.setValueAtTime(659.25, now + 0.18); // E5
-      osc.frequency.setValueAtTime(783.99, now + 0.36); // G5
+      osc.frequency.setValueAtTime(523.25, now);
+      osc.frequency.setValueAtTime(659.25, now + 0.18);
+      osc.frequency.setValueAtTime(783.99, now + 0.36);
 
       const peak = Math.max(0.05, Math.min(0.4, 0.18 * settings.incomingVolume));
       gain.gain.setValueAtTime(0.0001, now);
@@ -394,47 +500,45 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/55 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="audio-settings-modal-title"
-        className="w-full max-w-md max-h-[90dvh] flex flex-col bg-[#171A21] border border-[#2B313E] rounded-2xl shadow-2xl overflow-hidden"
+        className="w-full max-w-[390px] max-h-[88dvh] flex flex-col bg-[#2D3341] border border-[#444D61] rounded-xl shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 px-6 pt-5 pb-4 shrink-0 border-b border-[#232834]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#4F6BF6]/20 flex items-center justify-center shrink-0">
-              <SlidersHorizontal className="w-4 h-4 text-[#6F86FF]" />
+        <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 shrink-0 border-b border-[#3D4557] bg-[#272C38]/80">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#5B73E8]/20 border border-[#5B73E8]/35 flex items-center justify-center shrink-0">
+              <SlidersHorizontal className="w-4 h-4 text-[#A8B8FF]" />
             </div>
-            <h2 id="audio-settings-modal-title" className="text-base font-semibold text-white">
+            <h2 id="audio-settings-modal-title" className="text-sm font-semibold text-white truncate">
               Ses Ayarları
             </h2>
           </div>
           <button
             type="button"
-            aria-label="Kapat"
+            aria-label="Kapat (ESC)"
+            title="Kapat (ESC)"
             onClick={onClose}
-            className="p-1.5 text-[#9AA4B8] hover:text-white rounded-lg hover:bg-[#252A35] transition-colors"
+            className="p-1 text-[#B0BACB] hover:text-white rounded-md hover:bg-[#3D4557] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-6 py-5 space-y-5 overflow-y-auto flex-1">
-          {/* Device selection section */}
-          <div className="space-y-3">
+        <div className="px-4 py-3.5 space-y-3.5 overflow-y-auto chat-scroll flex-1">
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wide text-[#8F9BB2]">
-                Ses Cihazları
-              </span>
+              <span className="text-[11px] font-semibold text-[#B0BACB]">Ses Cihazları</span>
               <button
                 type="button"
                 onClick={() => void loadDevices()}
                 disabled={devicesLoading}
-                className="inline-flex items-center gap-1 text-[11px] text-[#8F9BB2] hover:text-white transition-colors"
+                className="inline-flex items-center gap-1 text-[11px] text-[#B0BACB] hover:text-white transition-colors"
               >
                 <RefreshCw className={`w-3 h-3 ${devicesLoading ? 'animate-spin' : ''}`} />
                 <span>Yenile</span>
@@ -445,20 +549,19 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
               <button
                 type="button"
                 onClick={() => void handleRequestLabels()}
-                className="w-full px-3 py-2 text-xs text-[#DCE3FF] bg-[#4F6BF6]/15 hover:bg-[#4F6BF6]/25 border border-[#4F6BF6]/30 rounded-lg transition-colors text-left"
+                className="w-full px-2.5 py-1.5 text-[11px] text-[#E5EAFF] bg-[#5B73E8]/20 hover:bg-[#5B73E8]/30 border border-[#5B73E8]/40 rounded-lg transition-colors text-left"
               >
-                Cihaz isimlerini görmek için mikrofon izni verin
+                Cihaz adlarını görmek için mikrofon izni verin
               </button>
             )}
 
-            {/* Input device */}
             <div className="space-y-1.5">
               <label
                 htmlFor="audio-input-select"
-                className="flex items-center gap-1.5 text-xs font-medium text-[#CBD3E1]"
+                className="flex items-center gap-1.5 text-[11px] font-medium text-[#E5EAF2]"
               >
                 <Mic className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Giriş cihazı (Mikrofon)</span>
+                <span>Mikrofon</span>
               </label>
               <select
                 id="audio-input-select"
@@ -466,11 +569,9 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
                 onChange={(e) => {
                   const nextId = e.target.value;
                   onChange({ ...settings, inputDeviceId: nextId });
-                  if (micTesting) {
-                    void startMicTest(nextId, monitorMic);
-                  }
+                  if (micTesting) void startMicTest(nextId, monitorMic);
                 }}
-                className="w-full px-3 py-2 text-xs bg-[#111318] border border-[#2B313E] rounded-lg text-white focus:outline-none focus:border-[#4F6BF6]"
+                className="w-full px-2.5 py-1.5 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white focus:outline-none focus:border-[#5B73E8]"
               >
                 <option value="">Sistem varsayılanı</option>
                 {inputDevices
@@ -482,129 +583,111 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
                   ))}
               </select>
 
-              {/* Mic test bar & controls */}
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     if (micTesting) stopMicTest();
                     else void startMicTest(settings.inputDeviceId, monitorMic);
                   }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border transition-colors shrink-0 ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors shrink-0 ${
                     micTesting
-                      ? 'bg-red-500/15 border-red-500/40 text-red-200 hover:bg-red-500/25'
-                      : 'bg-[#1E222B] border-[#2B313E] text-[#E6E9F0] hover:bg-[#272D3A]'
+                      ? 'bg-red-500/20 border-red-400/40 text-red-100 hover:bg-red-500/30'
+                      : 'bg-[#343B4A] border-[#444D61] text-[#EEF2F7] hover:bg-[#3D4557]'
                   }`}
                 >
-                  {micTesting ? (
-                    <>
-                      <Square className="w-3 h-3" />
-                      <span>Durdur</span>
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="w-3 h-3 text-emerald-400" />
-                      <span>Mikrofonu test et</span>
-                    </>
-                  )}
+                  {micTesting ? <Square className="w-3 h-3" /> : <Mic className="w-3 h-3 text-emerald-400" />}
+                  <span>{micTesting ? 'Durdur' : 'Test et'}</span>
                 </button>
-                <div className="flex-1 h-2.5 bg-[#111318] border border-[#232834] rounded-full overflow-hidden">
+                <div className="flex-1 h-2 bg-[#232732] border border-[#3D4557] rounded-full overflow-hidden">
                   <div
                     className={`h-full transition-[width] duration-75 ${
                       micLevel > 75
                         ? 'bg-amber-400'
                         : micLevel > 5
                         ? 'bg-emerald-400'
-                        : 'bg-[#2B313E]'
+                        : 'bg-[#444D61]'
                     }`}
                     style={{ width: `${micLevel}%` }}
                   />
                 </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 pt-0.5 text-[11px] text-[#9AA4B8] cursor-pointer select-none">
+              <label className="inline-flex items-center gap-1.5 text-[10.5px] text-[#B0BACB] cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={monitorMic}
                   onChange={(e) => setMonitorMic(e.target.checked)}
-                  className="w-3.5 h-3.5 accent-emerald-500"
+                  className="w-3 h-3 accent-emerald-400"
                 />
-                <span>Test sırasında kendi sesimi duy (kulaklık önerilir)</span>
+                <span>Kendimi dinle (kulaklık önerilir)</span>
               </label>
             </div>
 
-            {/* Output device */}
-            <div className="space-y-1.5 pt-2">
+            <div className="space-y-1.5 pt-1">
               <label
                 htmlFor="audio-output-select"
-                className="flex items-center gap-1.5 text-xs font-medium text-[#CBD3E1]"
+                className="flex items-center gap-1.5 text-[11px] font-medium text-[#E5EAF2]"
               >
-                <Headphones className="w-3.5 h-3.5 text-[#6F86FF]" />
-                <span>Çıkış cihazı (Hoparlör / Kulaklık)</span>
+                <Headphones className="w-3.5 h-3.5 text-[#A8B8FF]" />
+                <span>Hoparlör / Kulaklık</span>
               </label>
-              <select
-                id="audio-output-select"
-                value={settings.outputDeviceId}
-                disabled={!supportsOutputSelect}
-                onChange={(e) => onChange({ ...settings, outputDeviceId: e.target.value })}
-                className="w-full px-3 py-2 text-xs bg-[#111318] border border-[#2B313E] rounded-lg text-white disabled:opacity-60 focus:outline-none focus:border-[#4F6BF6]"
-              >
-                <option value="">Sistem varsayılanı</option>
-                {outputDevices
-                  .filter((d) => d.deviceId && d.deviceId !== 'default')
-                  .map((device, idx) => (
-                    <option key={device.deviceId} value={device.deviceId}>
-                      {formatDeviceLabel(device, idx, 'Hoparlör')}
-                    </option>
-                  ))}
-              </select>
-              {!supportsOutputSelect && (
-                <p className="text-[11px] text-[#8F9BB2]">
-                  Bu tarayıcı çıkış cihazı değiştirmeyi desteklemiyor; sistem varsayılanı kullanılır.
-                </p>
-              )}
-
-              <div className="pt-1">
+              <div className="flex items-center gap-1.5">
+                <select
+                  id="audio-output-select"
+                  value={settings.outputDeviceId}
+                  disabled={!supportsOutputSelect}
+                  onChange={(e) => onChange({ ...settings, outputDeviceId: e.target.value })}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white disabled:opacity-60 focus:outline-none focus:border-[#5B73E8]"
+                >
+                  <option value="">Sistem varsayılanı</option>
+                  {outputDevices
+                    .filter((d) => d.deviceId && d.deviceId !== 'default')
+                    .map((device, idx) => (
+                      <option key={device.deviceId} value={device.deviceId}>
+                        {formatDeviceLabel(device, idx, 'Hoparlör')}
+                      </option>
+                    ))}
+                </select>
                 <button
                   type="button"
                   onClick={() => void handleTestSpeaker()}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border transition-colors ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border transition-colors shrink-0 ${
                     speakerTesting
-                      ? 'bg-[#4F6BF6]/20 border-[#4F6BF6]/50 text-[#DCE3FF]'
-                      : 'bg-[#1E222B] border-[#2B313E] text-[#E6E9F0] hover:bg-[#272D3A]'
+                      ? 'bg-[#5B73E8]/25 border-[#5B73E8]/60 text-white'
+                      : 'bg-[#343B4A] border-[#444D61] text-[#EEF2F7] hover:bg-[#3D4557]'
                   }`}
                 >
                   {speakerTesting ? (
-                    <>
-                      <Volume2 className="w-3 h-3 text-[#8BA0FF] animate-pulse" />
-                      <span>Test sesi çalıyor...</span>
-                    </>
+                    <Volume2 className="w-3 h-3 text-[#A8B8FF] animate-pulse" />
                   ) : (
-                    <>
-                      <Play className="w-3 h-3 text-[#6F86FF]" />
-                      <span>Çıkış cihazını test et</span>
-                    </>
+                    <Play className="w-3 h-3 text-[#A8B8FF]" />
                   )}
+                  <span>{speakerTesting ? 'Çalıyor' : 'Test'}</span>
                 </button>
               </div>
+              {!supportsOutputSelect && (
+                <p className="text-[10.5px] text-[#94A0B5]">
+                  Bu tarayıcı çıkış cihazı seçimini desteklemiyor.
+                </p>
+              )}
             </div>
 
             {deviceError && (
-              <div className="px-3 py-2 text-[11px] text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg">
+              <div className="px-2.5 py-1.5 text-[11px] text-red-100 bg-red-500/20 border border-red-400/35 rounded-lg">
                 {deviceError}
               </div>
             )}
           </div>
 
-          <div className="pt-3 border-t border-[#232834] space-y-4">
-            {/* Outgoing Mic Volume */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-sm">
-                <span className="flex items-center gap-2 text-[#E6E9F0] font-medium">
-                  <Mic className="w-4 h-4 text-emerald-400" />
-                  <span>Giden ses (Mikrofon)</span>
+          <div className="pt-3 border-t border-[#3D4557] space-y-2.5">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="flex items-center gap-1.5 text-[#EEF2F7] font-medium">
+                  <Mic className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Giden ses</span>
                 </span>
-                <span className="font-mono-tabular text-xs text-[#9AA4B8]">
+                <span className="font-mono-tabular text-[11px] text-[#B0BACB]">
                   %{Math.round(settings.outgoingVolume * 100)}
                 </span>
               </div>
@@ -617,18 +700,17 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
                 onChange={(e) =>
                   onChange({ ...settings, outgoingVolume: Number(e.target.value) / 100 })
                 }
-                className="w-full accent-[#4F6BF6]"
+                className="w-full accent-[#5B73E8]"
               />
             </div>
 
-            {/* Incoming Voice Volume */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-sm">
-                <span className="flex items-center gap-2 text-[#E6E9F0] font-medium">
-                  <Headphones className="w-4 h-4 text-[#6F86FF]" />
-                  <span>Gelen ses (Konuşma)</span>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="flex items-center gap-1.5 text-[#EEF2F7] font-medium">
+                  <Headphones className="w-3.5 h-3.5 text-[#A8B8FF]" />
+                  <span>Gelen ses</span>
                 </span>
-                <span className="font-mono-tabular text-xs text-[#9AA4B8]">
+                <span className="font-mono-tabular text-[11px] text-[#B0BACB]">
                   %{Math.round(settings.incomingVolume * 100)}
                 </span>
               </div>
@@ -641,18 +723,17 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
                 onChange={(e) =>
                   onChange({ ...settings, incomingVolume: Number(e.target.value) / 100 })
                 }
-                className="w-full accent-[#4F6BF6]"
+                className="w-full accent-[#5B73E8]"
               />
             </div>
 
-            {/* Screen Share Audio Volume */}
-            <div className="space-y-2 pt-3 border-t border-[#232834]">
-              <div className="flex items-center justify-between text-sm">
-                <span className="flex items-center gap-2 text-[#E6E9F0] font-medium">
-                  <MonitorUp className="w-4 h-4 text-emerald-400" />
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="flex items-center gap-1.5 text-[#EEF2F7] font-medium">
+                  <MonitorUp className="w-3.5 h-3.5 text-emerald-400" />
                   <span>Paylaşılan ekran sesi</span>
                 </span>
-                <span className="font-mono-tabular text-xs text-[#9AA4B8]">
+                <span className="font-mono-tabular text-[11px] text-[#B0BACB]">
                   %{Math.round(settings.screenShareVolume * 100)}
                 </span>
               </div>
@@ -665,39 +746,32 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
                 onChange={(e) =>
                   onChange({ ...settings, screenShareVolume: Number(e.target.value) / 100 })
                 }
-                className="w-full accent-emerald-500"
+                className="w-full accent-emerald-400"
               />
             </div>
 
-            {/* Auto-duck toggle */}
-            <label className="flex items-start gap-3 p-3 rounded-xl bg-[#111318] border border-[#2B313E] cursor-pointer">
+            <label className="flex items-center gap-2.5 p-2 rounded-lg bg-[#232732] border border-[#444D61] cursor-pointer">
               <input
                 type="checkbox"
                 checked={settings.duckScreenAudio}
                 onChange={(e) => onChange({ ...settings, duckScreenAudio: e.target.checked })}
-                className="mt-0.5 w-4 h-4 accent-[#4F6BF6] shrink-0"
+                className="w-3.5 h-3.5 accent-[#5B73E8] shrink-0"
               />
-              <div className="space-y-0.5 min-w-0">
-                <div className="text-xs font-medium text-white">
-                  Konuşma sırasında ekran sesini otomatik kıs
-                </div>
-                <div className="text-[11px] text-[#8F9BB2] leading-relaxed">
-                  Sesli odada biri konuştuğunda ekran/oyun/video sesi geçici olarak düşürülür.
-                </div>
-              </div>
+              <span className="text-[11px] text-[#E5EAF2]">
+                Konuşma sırasında ekran sesini otomatik kıs
+              </span>
             </label>
 
-            {/* Shortcut info */}
-            <div className="px-3 py-2.5 rounded-lg bg-[#111318] border border-[#232834] flex items-center justify-between text-xs text-[#9AA4B8]">
-              <span>Mikrofon aç / kapat kısayolu</span>
-              <kbd className="px-2 py-0.5 rounded bg-[#232834] text-white font-mono-tabular border border-[#323A4A]">
+            <div className="px-2.5 py-1.5 rounded-lg bg-[#232732] border border-[#3D4557] flex items-center justify-between text-[11px] text-[#B0BACB]">
+              <span>Mikrofon kısayolu</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-[#343B4A] text-white font-mono-tabular border border-[#444D61]">
                 .
               </kbd>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center justify-between px-6 py-4 border-t border-[#232834] bg-[#14171E] shrink-0">
+        <div className="flex items-center justify-between px-4 py-2.5 border-t border-[#3D4557] bg-[#272C38]/80 shrink-0">
           <button
             type="button"
             onClick={() =>
@@ -710,14 +784,14 @@ export function AudioSettingsModal({ settings, onChange, onClose }: AudioSetting
                 outputDeviceId: '',
               })
             }
-            className="text-xs text-[#8F9BB2] hover:text-white transition-colors"
+            className="text-[11px] text-[#B0BACB] hover:text-white transition-colors"
           >
             Varsayılana dön
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-medium text-white bg-[#4F6BF6] hover:bg-[#425CE0] rounded-lg transition-colors"
+            className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#5B73E8] hover:bg-[#4D64D8] rounded-lg transition-colors"
           >
             Tamam
           </button>

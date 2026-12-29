@@ -33,8 +33,8 @@ export function Avatar({ name, color, size = 'md', online = false, showPresence 
       </div>
       {showPresence && (
         <span
-          className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#171A21] ${
-            online ? 'bg-emerald-500' : 'bg-slate-500'
+          className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#2D3341] ${
+            online ? 'bg-emerald-400' : 'bg-slate-400'
           }`}
           title={online ? 'Çevrimiçi' : 'Çevrimdışı'}
         />

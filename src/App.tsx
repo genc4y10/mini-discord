@@ -12,6 +12,8 @@ import {
   X,
   MonitorUp,
   PhoneCall,
+  Pencil,
+  Palette,
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
 import { Avatar } from './components/Avatar';
@@ -21,18 +23,24 @@ import {
   ShareScreenModal,
   AudioSettingsModal,
   type AudioSettings,
+  type ShareSourceMode,
 } from './components/VoiceModals';
 import {
   IncomingCallToast,
   OutgoingCallToast,
   CallStatusToast,
+  MessageNotificationStack,
+  type MessageToastItem,
 } from './components/CallNotification';
 import {
   ServerActionModal,
   CreateChannelModal,
+  EditChannelModal,
   InviteModal,
   ProfileModal,
 } from './components/Modals';
+import { ThemeModal } from './components/ThemePicker';
+import { applyTheme, getStoredThemeId, type ThemeId } from './lib/themes';
 import { apiFetch } from './lib/api';
 import type {
   Attachment,
@@ -89,6 +97,7 @@ export default function App() {
   const [messagesByChannel, setMessagesByChannel] = useState<Record<string, Message[]>>({});
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [typingByChannel, setTypingByChannel] = useState<Record<string, Record<string, string>>>({});
+  const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
 
   // Voice media state
   const [muted, setMuted] = useState(false);
@@ -146,21 +155,34 @@ export default function App() {
   const [incomingCall, setIncomingCall] = useState<CallInvite | null>(null);
   const [outgoingCall, setOutgoingCall] = useState<CallInvite | null>(null);
   const [callNotice, setCallNotice] = useState<string>('');
+  const [messageToasts, setMessageToasts] = useState<MessageToastItem[]>([]);
+  const [themeId, setThemeId] = useState<ThemeId>(() => getStoredThemeId());
   const [modal, setModal] = useState<
     | null
     | { type: 'server' }
     | { type: 'channel'; defaultType: 'text' | 'voice' }
+    | { type: 'edit-channel'; channel: Channel }
     | { type: 'invite' }
     | { type: 'profile' }
+    | { type: 'theme' }
     | { type: 'share-screen' }
     | { type: 'audio-settings' }
   >(null);
 
+  const handleChangeTheme = useCallback((next: ThemeId) => {
+    setThemeId(next);
+    applyTheme(next);
+  }, []);
+
   const socketRef = useRef<Socket | null>(null);
   const serversRef = useRef<ServerSummary[]>([]);
+  const dmConversationsRef = useRef<DmConversation[]>([]);
+  const selectedChannelIdRef = useRef<string | null>(null);
+  const showVoiceStageRef = useRef(false);
   const userRef = useRef<UserProfile | null>(null);
   const joinVoiceChannelRef = useRef<((channel: Channel) => Promise<void>) | null>(null);
   const callNoticeTimerRef = useRef<number | null>(null);
+  const messageToastTimersRef = useRef<Map<string, number>>(new Map());
   const localStreamRef = useRef<MediaStream | null>(null);
   const rawMicStreamRef = useRef<MediaStream | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
@@ -407,7 +429,22 @@ export default function App() {
     }
   }, []);
 
+  // Capture ?invite=CODE from direct invite link and auto-join once authenticated
   useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const rawInvite = params.get('invite')?.trim().toUpperCase();
+      if (rawInvite) {
+        localStorage.setItem('duman_pending_invite', rawInvite);
+        params.delete('invite');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {
+      // Ignore URL/storage errors
+    }
+
     apiFetch<HealthInfo>('/api/health')
       .then((h) => {
         setHealth(h);
@@ -614,6 +651,101 @@ export default function App() {
       }
     },
     []
+  );
+
+  const tuneScreenVideoSender = useCallback((sender: RTCRtpSender) => {
+    if (sender.track?.kind !== 'video') return;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      params.encodings[0].maxBitrate = 2_500_000;
+      params.encodings[0].maxFramerate = 30;
+      (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
+        'maintain-resolution';
+      void sender.setParameters(params).catch(() => undefined);
+    } catch {
+      // Ignore browsers that restrict sender parameter overrides
+    }
+  }, []);
+
+  const ensureLocalScreenTracksNegotiated = useCallback(
+    (channelId: string, targetSocketId: string, pc: RTCPeerConnection) => {
+      const screenStream = localScreenStreamRef.current;
+      if (!screenStream || pc.connectionState === 'closed') return;
+      const liveTracks = screenStream.getTracks().filter((t) => t.readyState === 'live');
+      if (liveTracks.length === 0) return;
+
+      const existingSenders = pc.getSenders();
+      const recordedSenders = screenSendersRef.current.get(targetSocketId) ?? [];
+      let needsRenegotiation = false;
+
+      for (const track of liveTracks) {
+        const matchSender = existingSenders.find((s) => s.track === track);
+        if (!matchSender) {
+          try {
+            const added = pc.addTrack(track, screenStream);
+            recordedSenders.push(added);
+            tuneScreenVideoSender(added);
+            needsRenegotiation = true;
+          } catch {
+            // Track may already be attached
+          }
+        } else {
+          if (!recordedSenders.includes(matchSender)) {
+            recordedSenders.push(matchSender);
+          }
+          tuneScreenVideoSender(matchSender);
+          const transceiver = pc.getTransceivers().find((t) => t.sender === matchSender);
+          if (
+            !transceiver ||
+            !transceiver.mid ||
+            transceiver.direction === 'inactive' ||
+            transceiver.direction === 'recvonly' ||
+            transceiver.currentDirection === 'inactive' ||
+            transceiver.currentDirection === 'recvonly'
+          ) {
+            if (transceiver && (transceiver.direction === 'inactive' || transceiver.direction === 'recvonly')) {
+              transceiver.direction = 'sendonly';
+            }
+            needsRenegotiation = true;
+          }
+        }
+      }
+
+      if (recordedSenders.length > 0) {
+        screenSendersRef.current.set(targetSocketId, recordedSenders);
+      }
+
+      if (needsRenegotiation) {
+        const triggerOffer = () => {
+          if (
+            pc.connectionState === 'closed' ||
+            !localScreenStreamRef.current ||
+            activeVoiceChannelIdRef.current !== channelId
+          ) {
+            return;
+          }
+          if (pc.signalingState === 'stable') {
+            void sendOfferToPeer(channelId, targetSocketId, pc, false);
+          } else {
+            window.setTimeout(() => {
+              if (
+                pc.connectionState !== 'closed' &&
+                pc.signalingState === 'stable' &&
+                localScreenStreamRef.current &&
+                activeVoiceChannelIdRef.current === channelId
+              ) {
+                void sendOfferToPeer(channelId, targetSocketId, pc, false);
+              }
+            }, 350);
+          }
+        };
+        triggerOffer();
+      }
+    },
+    [sendOfferToPeer, tuneScreenVideoSender]
   );
 
   const replaceLocalAudioTrackOnPeers = useCallback(
@@ -863,7 +995,9 @@ export default function App() {
         if (liveScreenTracks.length > 0) {
           const senders: RTCRtpSender[] = [];
           for (const track of liveScreenTracks) {
-            senders.push(pc.addTrack(track, localScreenStreamRef.current));
+            const sender = pc.addTrack(track, localScreenStreamRef.current);
+            tuneScreenVideoSender(sender);
+            senders.push(sender);
           }
           screenSendersRef.current.set(targetSocketId, senders);
         }
@@ -946,9 +1080,12 @@ export default function App() {
         const stream = event.streams[0] ?? new MediaStream([event.track]);
         if (event.track.kind === 'video') {
           peerScreenStreamIdsRef.current.set(targetSocketId, stream.id);
-          setRemoteScreenStreams((prev) => ({ ...prev, [targetSocketId]: stream }));
+          setRemoteScreenStreams((prev) =>
+            prev[targetSocketId] === stream ? prev : { ...prev, [targetSocketId]: stream }
+          );
           event.track.onended = () => {
             setRemoteScreenStreams((prev) => {
+              if (!(targetSocketId in prev)) return prev;
               const next = { ...prev };
               delete next[targetSocketId];
               return next;
@@ -957,6 +1094,7 @@ export default function App() {
           stream.onremovetrack = (ev) => {
             if (ev.track.kind === 'video' && stream.getVideoTracks().length === 0) {
               setRemoteScreenStreams((prev) => {
+                if (!(targetSocketId in prev)) return prev;
                 const next = { ...prev };
                 delete next[targetSocketId];
                 return next;
@@ -1025,6 +1163,7 @@ export default function App() {
           }
           if (currentMeta) currentMeta.iceRestartAttempts = 0;
           syncAudioElementRouting();
+          ensureLocalScreenTracksNegotiated(channelId, targetSocketId, pc);
         } else if (effectiveState === 'failed') {
           scheduleIceRestart('failed');
         } else if (effectiveState === 'disconnected') {
@@ -1041,7 +1180,14 @@ export default function App() {
 
       return pc;
     },
-    [cleanupSinglePeer, disconnectRemoteAudioNodes, sendOfferToPeer, syncAudioElementRouting]
+    [
+      cleanupSinglePeer,
+      disconnectRemoteAudioNodes,
+      ensureLocalScreenTracksNegotiated,
+      sendOfferToPeer,
+      syncAudioElementRouting,
+      tuneScreenVideoSender,
+    ]
   );
 
   // Connect Socket.io when authenticated
@@ -1210,8 +1356,20 @@ export default function App() {
         const existing = peerConnectionsRef.current.get(peer.socketId);
         if (!existing || existing.connectionState === 'closed' || existing.connectionState === 'failed') {
           createPeerConnection(payload.channelId, peer.socketId, true);
+        } else {
+          ensureLocalScreenTracksNegotiated(payload.channelId, peer.socketId, existing);
         }
       }
+    });
+
+    socket.on('voice:peer-joined', (payload: { channelId: string; peer: VoiceParticipant }) => {
+      if (!payload?.peer?.socketId || payload.peer.socketId === socket.id) return;
+      if (activeVoiceChannelIdRef.current !== payload.channelId) return;
+      if (!localScreenStreamRef.current) return;
+      const pc = createPeerConnection(payload.channelId, payload.peer.socketId, false);
+      window.setTimeout(() => {
+        ensureLocalScreenTracksNegotiated(payload.channelId, payload.peer.socketId, pc);
+      }, 450);
     });
 
     socket.on(
@@ -1254,6 +1412,9 @@ export default function App() {
                   signal: { type: 'answer', sdp: pc.localDescription },
                 });
               }
+              // Late joiners send an audio-only initial offer, so if we are currently
+              // sharing our screen, immediately renegotiate to push the video track.
+              ensureLocalScreenTracksNegotiated(payload.channelId, fromId, pc);
             } else if (payload.signal.type === 'answer' && payload.signal.sdp) {
               if (pc.signalingState !== 'have-local-offer') return;
               await pc.setRemoteDescription(new RTCSessionDescription(payload.signal.sdp));
@@ -1284,6 +1445,37 @@ export default function App() {
       cleanupSinglePeer(payload.socketId);
     });
 
+    const playMessageChime = () => {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = audioCtxRef.current && audioCtxRef.current.state === 'running'
+          ? audioCtxRef.current
+          : new AudioCtx();
+        const shouldClose = ctx !== audioCtxRef.current;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(880, ctx.currentTime);
+        gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.04, ctx.currentTime + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.14);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.16);
+        if (shouldClose) {
+          window.setTimeout(() => {
+            void ctx.close().catch(() => undefined);
+          }, 220);
+        }
+      } catch {
+        // Ignore audio playback errors
+      }
+    };
+
     socket.on('message:new', (payload: { message: Message; isDm?: boolean }) => {
       const msg = payload.message;
       setMessagesByChannel((prev) => {
@@ -1295,6 +1487,102 @@ export default function App() {
         void apiFetch<{ conversations: DmConversation[] }>('/api/dm/conversations', { token })
           .then((res) => setDmConversations(res.conversations))
           .catch(() => undefined);
+      }
+
+      const myId = userRef.current?.id;
+      if (!myId || msg.authorId === myId || msg.isSystem) return;
+
+      const isWindowFocused = document.visibilityState === 'visible' && document.hasFocus();
+      const isViewingChannel = showVoiceStageRef.current
+        ? activeVoiceChannelIdRef.current === msg.channelId
+        : selectedChannelIdRef.current === msg.channelId;
+
+      if (isWindowFocused && isViewingChannel) return;
+
+      if (!isViewingChannel) {
+        setUnreadByChannel((prev) => ({
+          ...prev,
+          [msg.channelId]: (prev[msg.channelId] ?? 0) + 1,
+        }));
+      }
+
+      let channelLabel = payload.isDm ? 'Özel Mesaj' : 'Kanal';
+      if (!payload.isDm) {
+        for (const s of serversRef.current) {
+          const ch = s.channels.find((c) => c.id === msg.channelId);
+          if (ch) {
+            channelLabel = ch.type === 'voice' ? `🔊 ${ch.name}` : `#${ch.name}`;
+            break;
+          }
+        }
+      }
+
+      const preview =
+        msg.content?.trim() || (msg.attachment ? `📎 ${msg.attachment.name}` : 'Yeni mesaj');
+
+      const toast: MessageToastItem = {
+        id: msg.id,
+        channelId: msg.channelId,
+        isDm: Boolean(payload.isDm),
+        authorName: msg.authorName,
+        authorColor: msg.authorColor,
+        channelLabel,
+        preview,
+      };
+
+      setMessageToasts((prev) => {
+        if (prev.some((t) => t.id === msg.id)) return prev;
+        const next = [...prev, toast];
+        return next.length > 3 ? next.slice(next.length - 3) : next;
+      });
+
+      const existingTimer = messageToastTimersRef.current.get(msg.id);
+      if (existingTimer) window.clearTimeout(existingTimer);
+      const timerId = window.setTimeout(() => {
+        messageToastTimersRef.current.delete(msg.id);
+        setMessageToasts((prev) => prev.filter((t) => t.id !== msg.id));
+      }, 5500);
+      messageToastTimersRef.current.set(msg.id, timerId);
+
+      playMessageChime();
+
+      const desktopBridge = (
+        window as unknown as {
+          desktopApp?: {
+            notifyMessage?: (p: {
+              title: string;
+              body: string;
+              channelId: string;
+              isDm: boolean;
+            }) => void;
+          };
+        }
+      ).desktopApp;
+
+      if (desktopBridge?.notifyMessage) {
+        desktopBridge.notifyMessage({
+          title: payload.isDm ? msg.authorName : `${msg.authorName} · ${channelLabel}`,
+          body: preview,
+          channelId: msg.channelId,
+          isDm: Boolean(payload.isDm),
+        });
+      } else if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        document.visibilityState !== 'visible'
+      ) {
+        try {
+          const n = new Notification(
+            payload.isDm ? msg.authorName : `${msg.authorName} · ${channelLabel}`,
+            { body: preview, icon: '/pwa-192x192.png' }
+          );
+          n.onclick = () => {
+            window.focus();
+            n.close();
+          };
+        } catch {
+          // Ignore browser notification restrictions
+        }
       }
     });
 
@@ -1358,6 +1646,38 @@ export default function App() {
       );
     });
 
+    socket.on('channel:updated', (payload: { channel: Channel }) => {
+      const ch = payload.channel;
+      if (!ch.serverId) return;
+      setServers((prev) =>
+        prev.map((s) =>
+          s.id === ch.serverId
+            ? { ...s, channels: s.channels.map((c) => (c.id === ch.id ? ch : c)) }
+            : s
+        )
+      );
+    });
+
+    socket.on('channel:cleared', (payload: { channelId: string }) => {
+      if (!payload?.channelId) return;
+      setMessagesByChannel((prev) => {
+        if (!prev[payload.channelId]?.length) return prev;
+        return { ...prev, [payload.channelId]: [] };
+      });
+      setTypingByChannel((prev) => {
+        if (!(payload.channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[payload.channelId];
+        return next;
+      });
+      setUnreadByChannel((prev) => {
+        if (!(payload.channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[payload.channelId];
+        return next;
+      });
+    });
+
     socket.on('channel:deleted', (payload: { serverId: string; channelId: string }) => {
       setServers((prev) =>
         prev.map((s) =>
@@ -1367,6 +1687,25 @@ export default function App() {
         )
       );
       setSelectedChannelId((cur) => (cur === payload.channelId ? null : cur));
+      if (activeVoiceChannelIdRef.current === payload.channelId) {
+        releaseWakeLock();
+        stopBackgroundAudioKeepAlive();
+        cleanupVoicePeers();
+        setActiveVoiceChannelId(null);
+        setShowVoiceStage(false);
+      }
+      setMessagesByChannel((prev) => {
+        if (!(payload.channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[payload.channelId];
+        return next;
+      });
+      setUnreadByChannel((prev) => {
+        if (!(payload.channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[payload.channelId];
+        return next;
+      });
     });
 
     socket.on('server:member_joined', (payload: { serverId: string; member: UserProfile }) => {
@@ -1494,6 +1833,10 @@ export default function App() {
       if (callNoticeTimerRef.current) {
         window.clearTimeout(callNoticeTimerRef.current);
       }
+      for (const t of messageToastTimersRef.current.values()) {
+        window.clearTimeout(t);
+      }
+      messageToastTimersRef.current.clear();
       releaseWakeLock();
       stopBackgroundAudioKeepAlive();
       cleanupVoicePeers();
@@ -1508,6 +1851,7 @@ export default function App() {
     createPeerConnection,
     cleanupSinglePeer,
     cleanupVoicePeers,
+    ensureLocalScreenTracksNegotiated,
     flushPendingIceCandidates,
     replaceLocalAudioTrackOnPeers,
     buildProcessedMicStream,
@@ -1634,8 +1978,118 @@ export default function App() {
   }, [servers]);
 
   useEffect(() => {
+    dmConversationsRef.current = dmConversations;
+  }, [dmConversations]);
+
+  useEffect(() => {
+    selectedChannelIdRef.current = selectedChannelId;
+    if (selectedChannelId && !showVoiceStage) {
+      setUnreadByChannel((prev) => {
+        if (!prev[selectedChannelId]) return prev;
+        const next = { ...prev };
+        delete next[selectedChannelId];
+        return next;
+      });
+    }
+  }, [selectedChannelId, showVoiceStage]);
+
+  useEffect(() => {
+    showVoiceStageRef.current = showVoiceStage;
+    if (showVoiceStage && activeVoiceChannelIdRef.current) {
+      const vid = activeVoiceChannelIdRef.current;
+      setUnreadByChannel((prev) => {
+        if (!prev[vid]) return prev;
+        const next = { ...prev };
+        delete next[vid];
+        return next;
+      });
+    }
+  }, [showVoiceStage]);
+
+  useEffect(() => {
     userRef.current = user;
   }, [user]);
+
+  const dismissMessageToast = useCallback((id: string) => {
+    const t = messageToastTimersRef.current.get(id);
+    if (t) {
+      window.clearTimeout(t);
+      messageToastTimersRef.current.delete(id);
+    }
+    setMessageToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const focusChannelById = useCallback(
+    (channelId: string, isDm?: boolean, toastId?: string) => {
+      if (toastId) dismissMessageToast(toastId);
+      if (isDm || dmConversationsRef.current.some((c) => c.channelId === channelId)) {
+        setViewMode('dm');
+        setSelectedChannelId(channelId);
+        setShowVoiceStage(false);
+        setMobileNavOpen(false);
+        return;
+      }
+      for (const srv of serversRef.current) {
+        const ch = srv.channels.find((c) => c.id === channelId);
+        if (ch) {
+          setViewMode('server');
+          setSelectedServerId(srv.id);
+          if (ch.type === 'voice') {
+            if (activeVoiceChannelIdRef.current === ch.id) {
+              setShowVoiceStage(true);
+            } else {
+              setSelectedChannelId(ch.id);
+              setShowVoiceStage(false);
+            }
+          } else {
+            setSelectedChannelId(ch.id);
+            setShowVoiceStage(false);
+          }
+          setMobileNavOpen(false);
+          return;
+        }
+      }
+    },
+    [dismissMessageToast]
+  );
+
+  useEffect(() => {
+    const desktopBridge = (
+      window as unknown as {
+        desktopApp?: {
+          onMessageFocus?: (cb: (payload: { channelId: string; isDm?: boolean }) => void) => () => void;
+        };
+      }
+    ).desktopApp;
+    if (!desktopBridge?.onMessageFocus) return;
+    return desktopBridge.onMessageFocus((payload) => {
+      if (payload?.channelId) {
+        focusChannelById(payload.channelId, payload.isDm);
+      }
+    });
+  }, [focusChannelById]);
+
+  useEffect(() => {
+    function handleGlobalEscape(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      if (modal) {
+        e.preventDefault();
+        setModal(null);
+        return;
+      }
+      if (mobileNavOpen) {
+        e.preventDefault();
+        setMobileNavOpen(false);
+        return;
+      }
+      if (mobileMembersOpen) {
+        e.preventDefault();
+        setMobileMembersOpen(false);
+      }
+    }
+    window.addEventListener('keydown', handleGlobalEscape);
+    return () => window.removeEventListener('keydown', handleGlobalEscape);
+  }, [modal, mobileNavOpen, mobileMembersOpen]);
 
   async function joinVoiceChannel(channel: Channel) {
     if (!token) return;
@@ -2053,40 +2507,85 @@ export default function App() {
     setModal({ type: 'share-screen' });
   }
 
-  async function startScreenShare(includeAudio: boolean) {
+  async function startScreenShare(options: { includeAudio: boolean; source: ShareSourceMode }) {
+    const { includeAudio, source } = options;
     setModal(null);
     setMicError('');
     const channelId = activeVoiceChannelIdRef.current;
     if (!channelId) return;
 
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-      setMicError('Bu tarayıcı ekran paylaşımını desteklemiyor. Masaüstünde Chrome, Edge veya Firefox kullanabilirsiniz.');
-      return;
-    }
-
     let screenStream: MediaStream;
-    try {
-      screenStream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30, max: 30 } },
-        audio: includeAudio
-          ? {
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false,
+    if (source === 'screen') {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+        setMicError(
+          'Bu mobil tarayıcı ekran paylaşımını desteklemiyor. Paylaşım menüsünden Arka veya Ön Kamera seçeneğini kullanabilirsin.'
+        );
+        return;
+      }
+
+      try {
+        screenStream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 30, max: 30 } },
+          audio: includeAudio
+            ? {
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: false,
+              }
+            : false,
+        });
+      } catch (err) {
+        const firstErrName = err instanceof Error ? err.name : '';
+        if (includeAudio && firstErrName !== 'NotAllowedError' && firstErrName !== 'AbortError') {
+          try {
+            screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+          } catch (fallbackErr) {
+            const name = (fallbackErr instanceof Error ? fallbackErr.name : '') || firstErrName;
+            if (name === 'NotSupportedError' || name === 'TypeError') {
+              setMicError(
+                'Bu cihazda doğrudan ekran yakalama kısıtlı. Paylaşım menüsünden Arka Kamera veya Ön Kamera ile canlı görüntü aktarabilirsin.'
+              );
+            } else {
+              setMicError('Ekran paylaşımı iptal edildi veya tarayıcı izni verilmedi.');
             }
-          : false,
-      });
-    } catch {
-      if (includeAudio) {
-        try {
-          screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-        } catch {
-          setMicError('Ekran paylaşımı iptal edildi veya tarayıcı izni verilmedi.');
+            return;
+          }
+        } else {
+          if (firstErrName === 'NotSupportedError' || firstErrName === 'TypeError') {
+            setMicError(
+              'Bu cihazda doğrudan ekran yakalama kısıtlı. Paylaşım menüsünden Arka Kamera veya Ön Kamera ile canlı görüntü aktarabilirsin.'
+            );
+          } else {
+            setMicError('Ekran paylaşımı iptal edildi veya tarayıcı izni verilmedi.');
+          }
           return;
         }
-      } else {
-        setMicError('Ekran paylaşımı iptal edildi veya tarayıcı izni verilmedi.');
+      }
+    } else {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        setMicError('Bu cihazda kamera paylaşımı desteklenmiyor.');
         return;
+      }
+      const facingMode = source === 'camera-rear' ? 'environment' : 'user';
+      try {
+        screenStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30, max: 30 },
+          },
+          audio: includeAudio
+            ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+            : false,
+        });
+      } catch {
+        try {
+          screenStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } catch {
+          setMicError('Kamera açılamadı. Kamera iznini kontrol edin.');
+          return;
+        }
       }
     }
 
@@ -2096,6 +2595,9 @@ export default function App() {
 
     const videoTrack = screenStream.getVideoTracks()[0];
     if (videoTrack) {
+      if ('contentHint' in videoTrack) {
+        videoTrack.contentHint = 'detail';
+      }
       videoTrack.onended = () => {
         stopScreenShare();
       };
@@ -2104,7 +2606,9 @@ export default function App() {
     for (const [targetSocketId, pc] of peerConnectionsRef.current.entries()) {
       const senders: RTCRtpSender[] = [];
       for (const track of screenStream.getTracks()) {
-        senders.push(pc.addTrack(track, screenStream));
+        const sender = pc.addTrack(track, screenStream);
+        tuneScreenVideoSender(sender);
+        senders.push(sender);
       }
       screenSendersRef.current.set(targetSocketId, senders);
     }
@@ -2171,10 +2675,72 @@ export default function App() {
     }
   }
 
+  async function handleUpdateChannel(channelId: string, patch: { name: string; topic: string }) {
+    if (!token) return;
+    const res = await apiFetch<{ channel: Channel }>(`/api/channels/${channelId}`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(patch),
+    });
+    setServers((prev) =>
+      prev.map((s) =>
+        s.id === res.channel.serverId
+          ? { ...s, channels: s.channels.map((c) => (c.id === res.channel.id ? res.channel : c)) }
+          : s
+      )
+    );
+  }
+
   async function handleDeleteChannel(channelId: string) {
     if (!token) return;
     await apiFetch(`/api/channels/${channelId}`, { method: 'DELETE', token });
   }
+
+  // Automatically join a server when arriving via ?invite=CODE direct link
+  useEffect(() => {
+    if (!token || !user) return;
+    let pending = '';
+    try {
+      pending = localStorage.getItem('duman_pending_invite')?.trim().toUpperCase() ?? '';
+    } catch {
+      return;
+    }
+    if (!pending) return;
+    try {
+      localStorage.removeItem('duman_pending_invite');
+    } catch {
+      // Ignore
+    }
+    void apiFetch<{ server: ServerSummary; alreadyMember: boolean }>('/api/servers/join', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ inviteCode: pending }),
+    })
+      .then((res) => {
+        setServers((prev) =>
+          prev.some((s) => s.id === res.server.id)
+            ? prev.map((s) => (s.id === res.server.id ? res.server : s))
+            : [...prev, res.server]
+        );
+        setViewMode('server');
+        setSelectedServerId(res.server.id);
+        setShowVoiceStage(false);
+        const firstText = res.server.channels.find((c) => c.type === 'text');
+        setSelectedChannelId(firstText?.id ?? null);
+        setCallNotice(
+          res.alreadyMember
+            ? `${res.server.name} sunucusuna zaten üyesiniz.`
+            : `${res.server.name} sunucusuna katıldınız!`
+        );
+        if (callNoticeTimerRef.current) window.clearTimeout(callNoticeTimerRef.current);
+        callNoticeTimerRef.current = window.setTimeout(() => setCallNotice(''), 4000);
+      })
+      .catch((err: unknown) => {
+        setCallNotice(err instanceof Error ? err.message : 'Davet bağlantısı geçersiz.');
+        if (callNoticeTimerRef.current) window.clearTimeout(callNoticeTimerRef.current);
+        callNoticeTimerRef.current = window.setTimeout(() => setCallNotice(''), 4000);
+      });
+  }, [token, user]);
 
   async function handleRegenerateInvite() {
     if (!token || !currentServer) return;
@@ -2229,7 +2795,7 @@ export default function App() {
 
   if (checkingSession) {
     return (
-      <div className="min-h-dvh h-dvh w-full bg-[#111318] text-[#9AA4B8] flex flex-col items-center justify-center gap-3">
+      <div className="min-h-dvh h-dvh w-full bg-[#343B4A] text-[#B0BACB] flex flex-col items-center justify-center gap-3">
         <img
           src="/duman-logo.png"
           alt="Duman"
@@ -2244,6 +2810,8 @@ export default function App() {
     return (
       <AuthScreen
         desktopExeAvailable={Boolean(health?.desktopExeAvailable)}
+        activeTheme={themeId}
+        onChangeTheme={handleChangeTheme}
         onAuthenticated={(newToken, loggedInUser) => {
           setToken(newToken);
           setUser(loggedInUser);
@@ -2255,7 +2823,7 @@ export default function App() {
   const isServerOwner = Boolean(
     currentServer && (currentServer.ownerId === user.id || currentServer.ownerId === 'system')
   );
-  const canDeleteChannels = Boolean(currentServer && currentServer.ownerId === user.id);
+  const canManageChannels = isServerOwner;
 
   const textChannels = currentServer?.channels.filter((c) => c.type === 'text') ?? [];
   const voiceChannels = currentServer?.channels.filter((c) => c.type === 'voice') ?? [];
@@ -2282,7 +2850,7 @@ export default function App() {
       {/* Server Rail */}
       <nav
         aria-label="Sunucular"
-        className="w-15 sm:w-17 shrink-0 h-full bg-[#111318] border-r border-[#232834] flex flex-col items-center pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] gap-2 overflow-y-auto chat-scroll"
+        className="w-11 sm:w-12 md:w-14 lg:w-16 shrink-0 h-full bg-[#272C38] border-r border-[#444D61] flex flex-col items-center pt-[max(0.6rem,env(safe-area-inset-top))] pb-[max(0.6rem,env(safe-area-inset-bottom))] gap-1.5 lg:gap-2 overflow-y-auto chat-scroll"
       >
         <button
           type="button"
@@ -2296,16 +2864,16 @@ export default function App() {
             }
           }}
           title="Duman — Özel Mesajlar"
-          className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all shrink-0 overflow-hidden ${
+          className={`w-8 h-8 md:w-9 md:h-9 lg:w-10 lg:h-10 rounded-xl lg:rounded-2xl flex items-center justify-center transition-all shrink-0 overflow-hidden ${
             viewMode === 'dm'
               ? 'ring-2 ring-emerald-400/80 shadow-[0_0_16px_rgba(52,211,153,0.35)] rounded-xl'
-              : 'hover:ring-2 hover:ring-[#4F6BF6]/60'
+              : 'hover:ring-2 hover:ring-[#5B73E8]/70'
           }`}
         >
-          <img src="/duman-logo.png" alt="Duman" className="w-11 h-11 object-cover" />
+          <img src="/duman-logo.png" alt="Duman" className="w-full h-full object-cover" />
         </button>
 
-        <div className="w-7 h-px bg-[#2B313E] my-1 shrink-0" />
+        <div className="w-6 h-px bg-[#444D61] my-0.5 shrink-0" />
 
         {servers.map((srv) => {
           const active = viewMode === 'server' && selectedServerId === srv.id;
@@ -2321,8 +2889,8 @@ export default function App() {
                 setSelectedChannelId(firstText?.id ?? null);
               }}
               title={srv.name}
-              className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xs font-bold text-white transition-all shrink-0 ${
-                active ? 'ring-2 ring-white ring-offset-2 ring-offset-[#111318] rounded-xl' : 'opacity-85 hover:opacity-100'
+              className={`w-8 h-8 md:w-9 md:h-9 lg:w-10 lg:h-10 rounded-xl lg:rounded-2xl flex items-center justify-center text-[11px] lg:text-xs font-bold text-white transition-all shrink-0 ${
+                active ? 'ring-2 ring-white ring-offset-2 ring-offset-[#272C38] rounded-xl' : 'opacity-88 hover:opacity-100'
               }`}
               style={{ backgroundColor: srv.color }}
             >
@@ -2336,35 +2904,35 @@ export default function App() {
           onClick={() => setModal({ type: 'server' })}
           title="Sunucu oluştur veya katıl"
           aria-label="Sunucu oluştur veya katıl"
-          className="w-11 h-11 rounded-2xl bg-[#1D212B] hover:bg-[#2A303E] text-[#9AA4B8] hover:text-emerald-400 flex items-center justify-center transition-colors shrink-0 mt-1"
+          className="w-8 h-8 md:w-9 md:h-9 lg:w-10 lg:h-10 rounded-xl lg:rounded-2xl bg-[#343B4A] hover:bg-[#464F64] text-[#B0BACB] hover:text-emerald-300 flex items-center justify-center transition-colors shrink-0 mt-0.5"
         >
-          <Plus className="w-5 h-5" />
+          <Plus className="w-4 h-4 lg:w-5 lg:h-5" />
         </button>
       </nav>
 
       {/* Channels / DMs Column */}
-      <aside className="flex-1 min-w-0 sm:flex-none sm:w-61 shrink-0 h-full bg-[#171A21] border-r border-[#2B313E] flex flex-col">
+      <aside className="flex-1 min-w-0 min-[520px]:flex-none min-[520px]:w-[clamp(140px,22vw,236px)] shrink-0 h-full bg-[#2D3341] border-r border-[#444D61] flex flex-col">
         {/* Sidebar Header */}
-        <div className="min-h-14 shrink-0 px-4 pt-[env(safe-area-inset-top)] border-b border-[#2B313E] flex items-center justify-between gap-2">
-          <span className="text-[15px] font-semibold text-white truncate">
+        <div className="min-h-13 shrink-0 px-2.5 lg:px-3.5 pt-[env(safe-area-inset-top)] border-b border-[#444D61] flex items-center justify-between gap-1.5">
+          <span className="text-[13px] lg:text-[14.5px] font-semibold text-white truncate">
             {viewMode === 'dm' ? 'Özel Mesajlar' : currentServer?.name ?? 'Sunucu Seç'}
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5 shrink-0">
             {viewMode === 'server' && currentServer && (
               <button
                 type="button"
                 onClick={() => setModal({ type: 'invite' })}
                 title="Davet kodu"
-                className="p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+                className="p-1.5 text-[#B0BACB] hover:text-white hover:bg-[#3D4557] rounded-lg transition-colors"
               >
-                <UserPlus className="w-4 h-4" />
+                <UserPlus className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
               </button>
             )}
             <button
               type="button"
               onClick={() => setMobileNavOpen(false)}
               aria-label="Menüyü kapat"
-              className="lg:hidden p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg"
+              className="min-[520px]:hidden p-1.5 text-[#B0BACB] hover:text-white hover:bg-[#3D4557] rounded-lg"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2372,23 +2940,24 @@ export default function App() {
         </div>
 
         {/* Channel or DM List */}
-        <div className="flex-1 overflow-y-auto chat-scroll p-2.5 space-y-5">
+        <div className="flex-1 overflow-y-auto chat-scroll p-1.5 lg:p-2.5 space-y-4">
           {viewMode === 'dm' ? (
             <div className="space-y-1">
-              <div className="px-2 pb-1 text-xs font-medium text-[#7F8B9F]">Sohbetler</div>
+              <div className="px-1.5 pb-1 text-[11px] font-medium text-[#94A0B5]">Sohbetler</div>
               {dmConversations.length === 0 ? (
-                <div className="px-2 py-4 text-xs text-[#7F8B9F] leading-relaxed">
+                <div className="px-1.5 py-3 text-[11px] lg:text-xs text-[#94A0B5] leading-relaxed">
                   Bir sunucudaki üye listesinde bir kişiye tıklayarak özel sohbet başlatabilirsin.
                 </div>
               ) : (
                 dmConversations.map((conv) => {
                   const active = selectedChannelId === conv.channelId && !showVoiceStage;
                   const online = onlineUserIds.includes(conv.peer.id);
+                  const unread = active ? 0 : unreadByChannel[conv.channelId] ?? 0;
                   return (
                     <div
                       key={conv.channelId}
-                      className={`group w-full flex items-center gap-1 pr-1.5 rounded-lg transition-colors ${
-                        active ? 'bg-[#252A35] text-white' : 'text-[#A7B1C4] hover:bg-[#1F242E] hover:text-white'
+                      className={`group w-full flex items-center gap-0.5 pr-1 rounded-lg transition-colors ${
+                        active ? 'bg-[#464F64] text-white' : 'text-[#D1D8E5] hover:bg-[#3D4557] hover:text-white'
                       }`}
                     >
                       <button
@@ -2398,7 +2967,7 @@ export default function App() {
                           setShowVoiceStage(false);
                           setMobileNavOpen(false);
                         }}
-                        className="flex-1 min-w-0 flex items-center gap-2.5 px-2 py-2 text-left"
+                        className="flex-1 min-w-0 flex items-center gap-2 px-1.5 py-1.5 text-left"
                       >
                         <Avatar
                           name={conv.peer.displayName}
@@ -2408,11 +2977,21 @@ export default function App() {
                           showPresence
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="text-sm font-medium truncate">{conv.peer.displayName}</div>
-                          <div className="text-[11px] text-[#7F8B9F] truncate">
+                          <div className={`text-xs lg:text-[13px] truncate ${unread > 0 ? 'font-bold text-white' : 'font-medium'}`}>
+                            {conv.peer.displayName}
+                          </div>
+                          <div className="hidden min-[640px]:block text-[10.5px] text-[#94A0B5] truncate">
                             {conv.lastMessage?.content || 'Henüz mesaj yok'}
                           </div>
                         </div>
+                        {unread > 0 && (
+                          <span
+                            title={`${unread} yeni mesaj`}
+                            className="px-1.5 py-0.5 min-w-[18px] text-center text-[10px] font-bold bg-[#5B73E8] text-white keep-white rounded-full leading-none shrink-0"
+                          >
+                            {unread > 99 ? '99+' : unread}
+                          </span>
+                        )}
                       </button>
                       {online && (
                         <button
@@ -2423,7 +3002,7 @@ export default function App() {
                           }}
                           title={`${conv.peer.displayName} kullanıcısını ara`}
                           aria-label={`${conv.peer.displayName} kullanıcısını ara`}
-                          className="p-1.5 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 rounded-lg transition-colors shrink-0"
+                          className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 rounded-lg transition-colors shrink-0"
                         >
                           <PhoneCall className="w-3.5 h-3.5" />
                         </button>
@@ -2437,14 +3016,14 @@ export default function App() {
             <>
               {/* Text Channels */}
               <div>
-                <div className="flex items-center justify-between px-2 mb-1">
-                  <span className="text-xs font-medium text-[#7F8B9F]">Metin Kanalları</span>
+                <div className="flex items-center justify-between px-1.5 mb-1">
+                  <span className="text-[11px] font-medium text-[#94A0B5] truncate">Metin Kanalları</span>
                   {isServerOwner && (
                     <button
                       type="button"
                       onClick={() => setModal({ type: 'channel', defaultType: 'text' })}
                       title="Metin kanalı ekle"
-                      className="p-0.5 text-[#7F8B9F] hover:text-white rounded"
+                      className="p-0.5 text-[#94A0B5] hover:text-white rounded shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
@@ -2453,11 +3032,16 @@ export default function App() {
                 <div className="space-y-0.5">
                   {textChannels.map((ch) => {
                     const active = !showVoiceStage && activeTextChannel?.id === ch.id;
+                    const unread = active ? 0 : unreadByChannel[ch.id] ?? 0;
                     return (
                       <div
                         key={ch.id}
                         className={`group flex items-center rounded-lg transition-colors ${
-                          active ? 'bg-[#252A35] text-white' : 'text-[#9AA4B8] hover:bg-[#1F242E] hover:text-white'
+                          active
+                            ? 'bg-[#464F64] text-white'
+                            : unread > 0
+                              ? 'text-white font-semibold hover:bg-[#3D4557]'
+                              : 'text-[#B0BACB] hover:bg-[#3D4557] hover:text-white'
                         }`}
                       >
                         <button
@@ -2467,20 +3051,42 @@ export default function App() {
                             setShowVoiceStage(false);
                             setMobileNavOpen(false);
                           }}
-                          className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-sm text-left"
+                          className="flex-1 min-w-0 flex items-center gap-1.5 lg:gap-2 px-2 py-1.5 text-xs lg:text-[13.5px] text-left"
                         >
-                          <Hash className="w-4 h-4 shrink-0 text-[#727E94]" />
-                          <span className="truncate">{ch.name}</span>
+                          <Hash className={`w-3.5 h-3.5 lg:w-4 lg:h-4 shrink-0 ${unread > 0 ? 'text-[#A8B8FF]' : 'text-[#94A0B5]'}`} />
+                          <span className="truncate flex-1">{ch.name}</span>
+                          {unread > 0 && (
+                            <span
+                              title={`${unread} yeni mesaj`}
+                              className="px-1.5 py-0.5 min-w-[18px] text-center text-[10px] font-bold bg-[#5B73E8] text-white keep-white rounded-full leading-none shrink-0"
+                            >
+                              {unread > 99 ? '99+' : unread}
+                            </span>
+                          )}
                         </button>
-                        {canDeleteChannels && textChannels.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteChannel(ch.id)}
-                            title="Kanalı sil"
-                            className="opacity-0 group-hover:opacity-100 p-1.5 mr-1 text-[#7F8B9F] hover:text-red-400 transition-opacity"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                        {canManageChannels && (
+                          <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center mr-0.5 transition-opacity shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setModal({ type: 'edit-channel', channel: ch })}
+                              title="Kanalı düzenle"
+                              aria-label="Kanalı düzenle"
+                              className="p-1 text-[#94A0B5] hover:text-white transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {textChannels.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteChannel(ch.id)}
+                                title="Kanalı sil"
+                                aria-label="Kanalı sil"
+                                className="p-1 text-[#94A0B5] hover:text-red-300 transition-colors"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     );
@@ -2490,14 +3096,14 @@ export default function App() {
 
               {/* Voice Channels */}
               <div>
-                <div className="flex items-center justify-between px-2 mb-1">
-                  <span className="text-xs font-medium text-[#7F8B9F]">Ses Kanalları</span>
+                <div className="flex items-center justify-between px-1.5 mb-1">
+                  <span className="text-[11px] font-medium text-[#94A0B5] truncate">Ses Kanalları</span>
                   {isServerOwner && (
                     <button
                       type="button"
                       onClick={() => setModal({ type: 'channel', defaultType: 'voice' })}
                       title="Ses kanalı ekle"
-                      className="p-0.5 text-[#7F8B9F] hover:text-white rounded"
+                      className="p-0.5 text-[#94A0B5] hover:text-white rounded shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
@@ -2511,44 +3117,56 @@ export default function App() {
                       <div key={ch.id}>
                         <div
                           className={`group flex items-center rounded-lg transition-colors ${
-                            joined ? 'bg-[#252A35] text-white' : 'text-[#9AA4B8] hover:bg-[#1F242E] hover:text-white'
+                            joined ? 'bg-[#464F64] text-white' : 'text-[#B0BACB] hover:bg-[#3D4557] hover:text-white'
                           }`}
                         >
                           <button
                             type="button"
                             onClick={() => void joinVoiceChannel(ch)}
-                            className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-sm text-left"
+                            className="flex-1 min-w-0 flex items-center gap-1.5 lg:gap-2 px-2 py-1.5 text-xs lg:text-[13.5px] text-left"
                           >
                             <Volume2
-                              className={`w-4 h-4 shrink-0 ${
-                                joined ? 'text-emerald-400' : 'text-[#727E94]'
+                              className={`w-3.5 h-3.5 lg:w-4 lg:h-4 shrink-0 ${
+                                joined ? 'text-emerald-400' : 'text-[#94A0B5]'
                               }`}
                             />
                             <span className="truncate">{ch.name}</span>
                             {participants.length > 0 && (
-                              <span className="ml-auto text-[11px] font-mono-tabular text-[#7F8B9F]">
+                              <span className="ml-auto text-[10.5px] font-mono-tabular text-[#B0BACB]">
                                 {participants.length}
                               </span>
                             )}
                           </button>
-                          {canDeleteChannels && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteChannel(ch.id)}
-                              title="Kanalı sil"
-                              className="opacity-0 group-hover:opacity-100 p-1.5 mr-1 text-[#7F8B9F] hover:text-red-400 transition-opacity"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                          {canManageChannels && (
+                            <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center mr-0.5 transition-opacity shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setModal({ type: 'edit-channel', channel: ch })}
+                                title="Kanalı düzenle"
+                                aria-label="Kanalı düzenle"
+                                className="p-1 text-[#94A0B5] hover:text-white transition-colors"
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteChannel(ch.id)}
+                                title="Kanalı sil"
+                                aria-label="Kanalı sil"
+                                className="p-1 text-[#94A0B5] hover:text-red-300 transition-colors"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
                           )}
                         </div>
                         {participants.length > 0 && (
-                          <div className="ml-6 mt-1 mb-1.5 space-y-1">
+                          <div className="ml-4 lg:ml-6 mt-1 mb-1.5 space-y-1">
                             {participants.map((p) => {
                               const isSpeaking =
                                 !p.muted && !p.reconnecting && speakingSocketIds.includes(p.socketId);
                               return (
-                                <div key={p.socketId} className="flex items-center gap-2 px-2 py-0.5 text-xs text-[#CBD3E1]">
+                                <div key={p.socketId} className="flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] lg:text-xs text-[#D1D8E5]">
                                   <div
                                     className={`rounded-full shrink-0 transition-all duration-150 ${
                                       isSpeaking
@@ -2559,7 +3177,7 @@ export default function App() {
                                     <Avatar name={p.displayName} color={p.color} size="xs" />
                                   </div>
                                   <span
-                                    className={`truncate flex-1 rounded px-1.5 py-0.5 transition-all duration-150 ${
+                                    className={`truncate flex-1 rounded px-1 py-0.5 transition-all duration-150 ${
                                       isSpeaking
                                         ? 'text-emerald-100 bg-emerald-500/15 ring-1 ring-emerald-400/70 shadow-[0_0_10px_rgba(52,211,153,0.45)] font-medium'
                                         : ''
@@ -2568,7 +3186,7 @@ export default function App() {
                                     {p.displayName}
                                   </span>
                                   {p.screenSharing && (
-                                    <MonitorUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                    <MonitorUp className="w-3 h-3 text-emerald-400 shrink-0" />
                                   )}
                                 </div>
                               );
@@ -2600,58 +3218,67 @@ export default function App() {
         )}
 
         {/* Current User Footer */}
-        <div className="shrink-0 h-14 px-2.5 bg-[#12151B] border-t border-[#2B313E] flex items-center gap-2">
+        <div className="shrink-0 h-13 px-1.5 lg:px-2.5 bg-[#272C38] border-t border-[#444D61] flex items-center gap-1 lg:gap-1.5">
           <button
             type="button"
             onClick={() => setModal({ type: 'profile' })}
-            className="flex-1 min-w-0 flex items-center gap-2.5 p-1 rounded-lg hover:bg-[#1E222B] transition-colors text-left"
+            className="flex-1 min-w-0 flex items-center gap-1.5 lg:gap-2 p-1 rounded-lg hover:bg-[#343B4A] transition-colors text-left"
           >
             <Avatar name={user.displayName} color={user.color} size="sm" online showPresence />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-white truncate">{user.displayName}</div>
-              <div className="text-[11px] text-[#7F8B9F] truncate">
+              <div className="text-[11.5px] lg:text-xs font-semibold text-white truncate">{user.displayName}</div>
+              <div className="hidden min-[680px]:block text-[10.5px] text-[#94A0B5] truncate">
                 {user.statusText || `@${user.username}`}
               </div>
             </div>
           </button>
           <button
             type="button"
+            onClick={() => setModal({ type: 'theme' })}
+            title="Tema değiştir"
+            aria-label="Tema değiştir"
+            className="p-1 lg:p-1.5 text-[#B0BACB] hover:text-white hover:bg-[#3D4557] rounded-lg transition-colors shrink-0"
+          >
+            <Palette className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => setModal({ type: 'profile' })}
             title="Profil ayarları"
             aria-label="Profil ayarları"
-            className="p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+            className="p-1 lg:p-1.5 text-[#B0BACB] hover:text-white hover:bg-[#3D4557] rounded-lg transition-colors shrink-0"
           >
-            <Settings className="w-4 h-4" />
+            <Settings className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
           </button>
           <button
             type="button"
             onClick={handleLogout}
             title="Çıkış yap"
             aria-label="Çıkış yap"
-            className="p-1.5 text-[#9AA4B8] hover:text-red-400 hover:bg-[#252A35] rounded-lg transition-colors"
+            className="p-1 lg:p-1.5 text-[#B0BACB] hover:text-red-300 hover:bg-[#3D4557] rounded-lg transition-colors shrink-0"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
           </button>
         </div>
-        <div className="shrink-0 h-[env(safe-area-inset-bottom)] bg-[#12151B]" />
+        <div className="shrink-0 h-[env(safe-area-inset-bottom)] bg-[#272C38]" />
       </aside>
     </div>
   );
 
   return (
-    <div className="h-dvh w-full max-w-[100vw] overflow-hidden flex bg-[#1E222B] text-[#E6E9F0]">
-      {/* Desktop Sidebar */}
-      <div className="hidden lg:flex h-full shrink-0">{sidebarContent}</div>
+    <div className="h-dvh w-full max-w-[100vw] overflow-hidden flex bg-[#343B4A] text-[#EEF2F7]">
+      {/* Desktop Sidebar — stays visible and scales smoothly down to 520px */}
+      <div className="hidden min-[520px]:flex h-full shrink-0">{sidebarContent}</div>
 
       {/* Mobile Sidebar Drawer */}
       {mobileNavOpen && (
         <div
-          className="lg:hidden fixed inset-0 z-40 bg-black/65 flex"
+          className="min-[520px]:hidden fixed inset-0 z-40 bg-black/55 flex"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setMobileNavOpen(false);
           }}
         >
-          <div className="h-full w-[min(320px,calc(100vw-40px))] shadow-2xl">{sidebarContent}</div>
+          <div className="h-full w-[min(300px,calc(100vw-40px))] shadow-2xl">{sidebarContent}</div>
         </div>
       )}
 
@@ -2695,14 +3322,15 @@ export default function App() {
             chatMessages={voiceMessages}
             chatTypingNames={voiceTypingNames}
             currentUserId={user.id}
-            onSendChatMessage={async (content) => {
+            token={token}
+            onSendChatMessage={async ({ content, attachment }) => {
               const targetId = activeVoiceChannel.id;
               const res = await apiFetch<{ message: Message }>(
                 `/api/channels/${targetId}/messages`,
                 {
                   method: 'POST',
                   token,
-                  body: JSON.stringify({ content }),
+                  body: JSON.stringify({ content, attachment: attachment ?? null }),
                 }
               );
               setMessagesByChannel((prev) => {
@@ -2726,7 +3354,7 @@ export default function App() {
             onOpenMobileNav={() => setMobileNavOpen(true)}
             showMembers={showMembers || mobileMembersOpen}
             onToggleMembers={() => {
-              if (window.innerWidth < 1280) {
+              if (window.innerWidth < 768) {
                 setMobileMembersOpen((v) => !v);
               } else {
                 setShowMembers((v) => !v);
@@ -2745,7 +3373,7 @@ export default function App() {
             typingNames={activeTypingNames}
             showMembers={showMembers || mobileMembersOpen}
             onToggleMembers={() => {
-              if (window.innerWidth < 1280) {
+              if (window.innerWidth < 768) {
                 setMobileMembersOpen((v) => !v);
               } else {
                 setShowMembers((v) => !v);
@@ -2791,13 +3419,13 @@ export default function App() {
           />
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-[#252A35] flex items-center justify-center mb-4">
-              <AtSign className="w-6 h-6 text-[#9AA4B8]" />
+            <div className="w-12 h-12 rounded-2xl bg-[#2D3341] border border-[#444D61] flex items-center justify-center mb-4">
+              <AtSign className="w-6 h-6 text-[#B0BACB]" />
             </div>
             <h2 className="text-lg font-semibold text-white mb-1">
               {viewMode === 'dm' ? 'Özel mesaj seçilmedi' : 'Kanal seçilmedi'}
             </h2>
-            <p className="text-sm text-[#8F9BB2] max-w-sm">
+            <p className="text-sm text-[#B0BACB] max-w-sm">
               {viewMode === 'dm'
                 ? 'Sol menüden bir sohbet seç veya bir sunucudaki üyeye tıklayarak yeni mesaj başlat.'
                 : 'Soldaki listeden bir metin ya da ses kanalı seçerek başlayabilirsin.'}
@@ -2805,27 +3433,27 @@ export default function App() {
           </div>
         )}
 
-        {/* Right Members Sidebar (desktop) & Drawer (mobile/tablet) — visible in both text & voice rooms */}
+        {/* Right Members Sidebar (fluid on md+) & Drawer (< md) — visible in both text & voice rooms */}
         {viewMode === 'server' && currentServer && (
           <>
             {showMembers && (
-              <aside className="hidden xl:flex w-59 shrink-0 h-full bg-[#171A21] border-l border-[#2B313E] flex-col">
-                <div className="h-14 shrink-0 px-4 border-b border-[#2B313E] flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#9AA4B8]">
+              <aside className="hidden md:flex w-[clamp(136px,18vw,224px)] shrink-0 h-full bg-[#2D3341] border-l border-[#444D61] flex-col">
+                <div className="h-13 shrink-0 px-2.5 lg:px-3.5 border-b border-[#444D61] flex items-center justify-between">
+                  <span className="text-[11px] lg:text-xs font-semibold text-[#B0BACB] truncate">
                     Üyeler · {currentServer.members.length}
                   </span>
                 </div>
-                <div className="flex-1 overflow-y-auto chat-scroll p-3 space-y-5">
+                <div className="flex-1 overflow-y-auto chat-scroll p-2 lg:p-3 space-y-4">
                   {onlineMembers.length > 0 && (
                     <div>
-                      <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
+                      <div className="px-1.5 mb-1.5 text-[10.5px] font-medium text-[#94A0B5] truncate">
                         Çevrimiçi · {onlineMembers.length}
                       </div>
                       <div className="space-y-0.5">
                         {onlineMembers.map((member) => (
                           <div
                             key={member.id}
-                            className="group w-full flex items-center gap-1 pr-1 rounded-lg hover:bg-[#232833] transition-colors"
+                            className="group w-full flex items-center gap-0.5 pr-0.5 rounded-lg hover:bg-[#3D4557] transition-colors"
                           >
                             <button
                               type="button"
@@ -2834,15 +3462,15 @@ export default function App() {
                                   ? setModal({ type: 'profile' })
                                   : void handleOpenDm(member)
                               }
-                              className="flex-1 min-w-0 flex items-center gap-2.5 px-2 py-1.5 text-left"
+                              className="flex-1 min-w-0 flex items-center gap-2 px-1.5 py-1.5 text-left"
                             >
                               <Avatar name={member.displayName} color={member.color} size="sm" online showPresence />
                               <div className="min-w-0 flex-1">
-                                <div className="text-sm font-medium text-[#E2E6EF] truncate">
+                                <div className="text-xs lg:text-[13px] font-medium text-[#EEF2F7] truncate">
                                   {member.displayName}
                                 </div>
                                 {member.statusText && (
-                                  <div className="text-[11px] text-[#7F8B9F] truncate">{member.statusText}</div>
+                                  <div className="hidden lg:block text-[10.5px] text-[#94A0B5] truncate">{member.statusText}</div>
                                 )}
                               </div>
                             </button>
@@ -2855,7 +3483,7 @@ export default function App() {
                                 }}
                                 title={`${member.displayName} kullanıcısını ara`}
                                 aria-label={`${member.displayName} kullanıcısını ara`}
-                                className="p-1.5 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 rounded-lg transition-colors shrink-0"
+                                className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 rounded-lg transition-colors shrink-0"
                               >
                                 <PhoneCall className="w-3.5 h-3.5" />
                               </button>
@@ -2868,7 +3496,7 @@ export default function App() {
 
                   {offlineMembers.length > 0 && (
                     <div>
-                      <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
+                      <div className="px-1.5 mb-1.5 text-[10.5px] font-medium text-[#94A0B5] truncate">
                         Çevrimdışı · {offlineMembers.length}
                       </div>
                       <div className="space-y-0.5">
@@ -2877,11 +3505,11 @@ export default function App() {
                             key={member.id}
                             type="button"
                             onClick={() => void handleOpenDm(member)}
-                            className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left opacity-65 hover:opacity-100 transition-all"
+                            className="w-full flex items-center gap-2 px-1.5 py-1.5 rounded-lg hover:bg-[#3D4557] text-left opacity-70 hover:opacity-100 transition-all"
                           >
                             <Avatar name={member.displayName} color={member.color} size="sm" online={false} showPresence />
                             <div className="min-w-0 flex-1">
-                              <div className="text-sm text-[#B7C0D1] truncate">{member.displayName}</div>
+                              <div className="text-xs lg:text-[13px] text-[#D1D8E5] truncate">{member.displayName}</div>
                             </div>
                           </button>
                         ))}
@@ -2894,36 +3522,36 @@ export default function App() {
 
             {mobileMembersOpen && (
               <div
-                className="xl:hidden fixed inset-0 z-40 bg-black/65 flex justify-end"
+                className="md:hidden fixed inset-0 z-40 bg-black/55 flex justify-end"
                 onMouseDown={(e) => {
                   if (e.target === e.currentTarget) setMobileMembersOpen(false);
                 }}
               >
-                <aside className="w-[min(280px,calc(100vw-48px))] h-full bg-[#171A21] border-l border-[#2B313E] flex flex-col shadow-2xl">
-                  <div className="min-h-14 shrink-0 px-4 pt-[env(safe-area-inset-top)] border-b border-[#2B313E] flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#9AA4B8]">
+                <aside className="w-[min(270px,calc(100vw-48px))] h-full bg-[#2D3341] border-l border-[#444D61] flex flex-col shadow-2xl">
+                  <div className="min-h-13 shrink-0 px-3.5 pt-[env(safe-area-inset-top)] border-b border-[#444D61] flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#B0BACB]">
                       Üyeler · {currentServer.members.length}
                     </span>
                     <button
                       type="button"
                       onClick={() => setMobileMembersOpen(false)}
                       aria-label="Üyeleri kapat"
-                      className="p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg"
+                      className="p-1.5 text-[#B0BACB] hover:text-white hover:bg-[#3D4557] rounded-lg"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   </div>
-                  <div className="flex-1 overflow-y-auto chat-scroll p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-5">
+                  <div className="flex-1 overflow-y-auto chat-scroll p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-4">
                     {onlineMembers.length > 0 && (
                       <div>
-                        <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
+                        <div className="px-2 mb-1.5 text-[11px] font-medium text-[#94A0B5]">
                           Çevrimiçi · {onlineMembers.length}
                         </div>
                         <div className="space-y-0.5">
                           {onlineMembers.map((member) => (
                             <div
                               key={member.id}
-                              className="w-full flex items-center gap-1 pr-1 rounded-lg hover:bg-[#232833] transition-colors"
+                              className="w-full flex items-center gap-1 pr-1 rounded-lg hover:bg-[#3D4557] transition-colors"
                             >
                               <button
                                 type="button"
@@ -2932,15 +3560,15 @@ export default function App() {
                                   if (member.id === user.id) setModal({ type: 'profile' });
                                   else void handleOpenDm(member);
                                 }}
-                                className="flex-1 min-w-0 flex items-center gap-2.5 px-2 py-1.5 text-left"
+                                className="flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 text-left"
                               >
                                 <Avatar name={member.displayName} color={member.color} size="sm" online showPresence />
                                 <div className="min-w-0 flex-1">
-                                  <div className="text-sm font-medium text-[#E2E6EF] truncate">
+                                  <div className="text-sm font-medium text-[#EEF2F7] truncate">
                                     {member.displayName}
                                   </div>
                                   {member.statusText && (
-                                    <div className="text-[11px] text-[#7F8B9F] truncate">{member.statusText}</div>
+                                    <div className="text-[11px] text-[#94A0B5] truncate">{member.statusText}</div>
                                   )}
                                 </div>
                               </button>
@@ -2967,7 +3595,7 @@ export default function App() {
 
                     {offlineMembers.length > 0 && (
                       <div>
-                        <div className="px-2 mb-1.5 text-[11px] font-medium text-[#7F8B9F]">
+                        <div className="px-2 mb-1.5 text-[11px] font-medium text-[#94A0B5]">
                           Çevrimdışı · {offlineMembers.length}
                         </div>
                         <div className="space-y-0.5">
@@ -2979,11 +3607,11 @@ export default function App() {
                                 setMobileMembersOpen(false);
                                 void handleOpenDm(member);
                               }}
-                              className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#232833] text-left opacity-65 hover:opacity-100 transition-all"
+                              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-[#3D4557] text-left opacity-70 hover:opacity-100 transition-all"
                             >
                               <Avatar name={member.displayName} color={member.color} size="sm" online={false} showPresence />
                               <div className="min-w-0 flex-1">
-                                <div className="text-sm text-[#B7C0D1] truncate">{member.displayName}</div>
+                                <div className="text-sm text-[#D1D8E5] truncate">{member.displayName}</div>
                               </div>
                             </button>
                           ))}
@@ -3013,6 +3641,17 @@ export default function App() {
           onCreate={handleCreateChannel}
         />
       )}
+      {modal?.type === 'edit-channel' && (
+        <EditChannelModal
+          channel={modal.channel}
+          canDelete={
+            modal.channel.type === 'voice' || textChannels.length > 1
+          }
+          onClose={() => setModal(null)}
+          onSave={handleUpdateChannel}
+          onDelete={handleDeleteChannel}
+        />
+      )}
       {modal?.type === 'invite' && currentServer && (
         <InviteModal
           server={currentServer}
@@ -3024,14 +3663,23 @@ export default function App() {
       {modal?.type === 'profile' && (
         <ProfileModal
           user={user}
+          activeTheme={themeId}
+          onChangeTheme={handleChangeTheme}
           onClose={() => setModal(null)}
           onSave={handleSaveProfile}
+        />
+      )}
+      {modal?.type === 'theme' && (
+        <ThemeModal
+          activeTheme={themeId}
+          onSelect={handleChangeTheme}
+          onClose={() => setModal(null)}
         />
       )}
       {modal?.type === 'share-screen' && (
         <ShareScreenModal
           onCancel={() => setModal(null)}
-          onStartShare={(includeAudio) => void startScreenShare(includeAudio)}
+          onStartShare={(options) => void startScreenShare(options)}
         />
       )}
       {modal?.type === 'audio-settings' && (
@@ -3042,7 +3690,13 @@ export default function App() {
         />
       )}
 
-      {/* Bottom-right desktop call notifications */}
+      {/* Bottom-right desktop call & message notifications */}
+      <MessageNotificationStack
+        items={messageToasts}
+        hasBottomCallToast={Boolean(incomingCall || outgoingCall || callNotice)}
+        onOpen={(item) => focusChannelById(item.channelId, item.isDm, item.id)}
+        onDismiss={dismissMessageToast}
+      />
       {incomingCall && (
         <IncomingCallToast
           call={incomingCall}

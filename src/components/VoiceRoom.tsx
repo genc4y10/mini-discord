@@ -22,9 +22,102 @@ import {
   MessageSquare,
   Send,
   X,
+  Paperclip,
+  FileText,
+  Download,
+  Loader2,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
-import type { Message, VoiceParticipant } from '../types';
+import { apiFetch, formatFileSize } from '../lib/api';
+import type { Attachment, Message, VoiceParticipant } from '../types';
+
+type VoiceCardSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+
+const VOICE_CARD_SIZE_OPTIONS: Array<{
+  id: VoiceCardSize;
+  label: string;
+  normalGrid: string;
+  shareGrid: string;
+  normalPad: string;
+  sharePad: string;
+  normalAvatar: 'xs' | 'sm' | 'md' | 'lg';
+  shareAvatar: 'xs' | 'sm' | 'md';
+  nameClass: string;
+  statusClass: string;
+}> = [
+  {
+    id: 'xs',
+    label: 'XS',
+    normalGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(100px,1fr))] gap-1.5',
+    shareGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(98px,1fr))] gap-1.5',
+    normalPad: 'flex-col gap-1 p-2',
+    sharePad: 'flex-row gap-1.5 p-1.5',
+    normalAvatar: 'xs',
+    shareAvatar: 'xs',
+    nameClass: 'text-[11px]',
+    statusClass: 'text-[10px]',
+  },
+  {
+    id: 'sm',
+    label: 'S',
+    normalGrid: 'max-w-4xl grid grid-cols-[repeat(auto-fit,minmax(122px,1fr))] gap-2',
+    shareGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(118px,1fr))] gap-2',
+    normalPad: 'flex-col gap-1.5 p-2.5 sm:p-3',
+    sharePad: 'flex-row gap-2 p-2',
+    normalAvatar: 'sm',
+    shareAvatar: 'xs',
+    nameClass: 'text-xs',
+    statusClass: 'text-[10.5px]',
+  },
+  {
+    id: 'md',
+    label: 'M',
+    normalGrid: 'max-w-3xl grid grid-cols-[repeat(auto-fit,minmax(145px,1fr))] gap-2.5 sm:gap-3.5',
+    shareGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(135px,1fr))] gap-2',
+    normalPad: 'flex-col gap-2.5 p-3.5 sm:p-5',
+    sharePad: 'flex-row gap-2 p-2.5',
+    normalAvatar: 'md',
+    shareAvatar: 'sm',
+    nameClass: 'text-sm',
+    statusClass: 'text-xs',
+  },
+  {
+    id: 'lg',
+    label: 'L',
+    normalGrid: 'max-w-4xl grid grid-cols-[repeat(auto-fit,minmax(185px,1fr))] gap-3 sm:gap-4',
+    shareGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(168px,1fr))] gap-2.5',
+    normalPad: 'flex-col gap-3 p-5 sm:p-7',
+    sharePad: 'flex-row gap-2.5 p-3',
+    normalAvatar: 'lg',
+    shareAvatar: 'sm',
+    nameClass: 'text-[15px]',
+    statusClass: 'text-xs',
+  },
+  {
+    id: 'xl',
+    label: 'XL',
+    normalGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(230px,1fr))] gap-3.5 sm:gap-5',
+    shareGrid: 'max-w-5xl grid grid-cols-[repeat(auto-fit,minmax(205px,1fr))] gap-3',
+    normalPad: 'flex-col gap-3.5 p-6 sm:p-9',
+    sharePad: 'flex-row gap-3 p-3.5',
+    normalAvatar: 'lg',
+    shareAvatar: 'md',
+    nameClass: 'text-base',
+    statusClass: 'text-xs',
+  },
+];
+
+function getInitialVoiceCardSize(): VoiceCardSize {
+  try {
+    const saved = localStorage.getItem('duman_voice_card_size');
+    if (saved === 'xs' || saved === 'sm' || saved === 'md' || saved === 'lg' || saved === 'xl') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'md';
+}
 
 export interface ScreenShareEntry {
   socketId: string;
@@ -49,7 +142,8 @@ interface VoicePanelProps {
   chatMessages?: Message[];
   chatTypingNames?: string[];
   currentUserId?: string;
-  onSendChatMessage?: (content: string) => Promise<void>;
+  token?: string;
+  onSendChatMessage?: (payload: { content: string; attachment?: Attachment | null }) => Promise<void>;
   onChatTyping?: (isTyping: boolean) => void;
   onReconnectVoice?: () => void;
   onToggleMute: () => void;
@@ -84,22 +178,22 @@ export function VoiceBar({
   onLeave: () => void;
 }) {
   return (
-    <div className="px-3 py-2.5 bg-[#12151B] border-t border-[#2B313E]">
-      <div className="flex items-center justify-between gap-2 mb-2">
+    <div className="px-2 py-2 bg-[#272C38] border-t border-[#444D61]">
+      <div className="flex items-center justify-between gap-1 mb-1.5">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-            <Volume2 className="w-3.5 h-3.5 shrink-0" />
-            <span>{isScreenSharing ? 'Ses + ekran bağlı' : 'Ses bağlı'}</span>
+          <div className="flex items-center gap-1 text-[11px] font-medium text-emerald-300 truncate">
+            <Volume2 className="w-3 h-3 shrink-0" />
+            <span className="truncate">{isScreenSharing ? 'Ses + ekran' : 'Ses bağlı'}</span>
           </div>
-          <div className="text-[11px] text-[#8F9BB2] truncate">{channelName}</div>
+          <div className="text-[10.5px] text-[#B0BACB] truncate">{channelName}</div>
         </div>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={onOpenAudioSettings}
             title="Ses ayarları"
             aria-label="Ses ayarları"
-            className="p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+            className="p-1 text-[#B0BACB] hover:text-white hover:bg-[#3D4557] rounded-md transition-colors"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>
@@ -108,51 +202,51 @@ export function VoiceBar({
             onClick={onLeave}
             title="Sesten ayrıl"
             aria-label="Sesten ayrıl"
-            className="p-1.5 text-[#9AA4B8] hover:text-red-400 hover:bg-[#252A35] rounded-lg transition-colors"
+            className="p-1 text-[#B0BACB] hover:text-red-300 hover:bg-[#3D4557] rounded-md transition-colors"
           >
-            <PhoneOff className="w-4 h-4" />
+            <PhoneOff className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
-      <div className="grid grid-cols-3 gap-1.5">
+      <div className="grid grid-cols-3 gap-1">
         <button
           type="button"
           onClick={onToggleMute}
           title={muted ? 'Mikrofonu aç (.)' : 'Mikrofonu kapat (.)'}
-          className={`flex items-center justify-center gap-1 py-1.5 text-[11px] rounded-md transition-colors ${
+          className={`flex items-center justify-center gap-1 py-1 text-[10.5px] rounded-md transition-colors ${
             muted
-              ? 'bg-red-500/15 text-red-300 border border-red-500/30'
-              : 'bg-[#1D212B] text-[#CBD3E1] hover:bg-[#252A35]'
+              ? 'bg-red-500/20 text-red-100 border border-red-400/40'
+              : 'bg-[#343B4A] text-[#E5EAF2] hover:bg-[#3D4557]'
           }`}
         >
-          {muted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-          <span className="truncate">{muted ? 'Kapalı' : 'Mikrofon'}</span>
+          {muted ? <MicOff className="w-3.5 h-3.5 shrink-0" /> : <Mic className="w-3.5 h-3.5 shrink-0" />}
+          <span className="hidden lg:inline truncate">{muted ? 'Kapalı' : 'Mik'}</span>
         </button>
         <button
           type="button"
           onClick={onToggleDeafen}
           title={deafened ? 'Kulaklığı aç' : 'Sağırlaştır'}
-          className={`flex items-center justify-center gap-1 py-1.5 text-[11px] rounded-md transition-colors ${
+          className={`flex items-center justify-center gap-1 py-1 text-[10.5px] rounded-md transition-colors ${
             deafened
-              ? 'bg-red-500/15 text-red-300 border border-red-500/30'
-              : 'bg-[#1D212B] text-[#CBD3E1] hover:bg-[#252A35]'
+              ? 'bg-red-500/20 text-red-100 border border-red-400/40'
+              : 'bg-[#343B4A] text-[#E5EAF2] hover:bg-[#3D4557]'
           }`}
         >
-          {deafened ? <HeadphoneOff className="w-3.5 h-3.5" /> : <Headphones className="w-3.5 h-3.5" />}
-          <span className="truncate">{deafened ? 'Sağır' : 'Kulaklık'}</span>
+          {deafened ? <HeadphoneOff className="w-3.5 h-3.5 shrink-0" /> : <Headphones className="w-3.5 h-3.5 shrink-0" />}
+          <span className="hidden lg:inline truncate">{deafened ? 'Sağır' : 'Ses'}</span>
         </button>
         <button
           type="button"
           onClick={onToggleScreenShare}
           title={isScreenSharing ? 'Ekran paylaşımını durdur' : 'Ekran paylaş'}
-          className={`flex items-center justify-center gap-1 py-1.5 text-[11px] rounded-md transition-colors ${
+          className={`flex items-center justify-center gap-1 py-1 text-[10.5px] rounded-md transition-colors ${
             isScreenSharing
-              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
-              : 'bg-[#1D212B] text-[#CBD3E1] hover:bg-[#252A35]'
+              ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/45'
+              : 'bg-[#343B4A] text-[#E5EAF2] hover:bg-[#3D4557]'
           }`}
         >
-          {isScreenSharing ? <MonitorOff className="w-3.5 h-3.5" /> : <MonitorUp className="w-3.5 h-3.5" />}
-          <span className="truncate">{isScreenSharing ? 'Durdur' : 'Ekran'}</span>
+          {isScreenSharing ? <MonitorOff className="w-3.5 h-3.5 shrink-0" /> : <MonitorUp className="w-3.5 h-3.5 shrink-0" />}
+          <span className="hidden lg:inline truncate">{isScreenSharing ? 'Durdur' : 'Ekran'}</span>
         </button>
       </div>
     </div>
@@ -175,6 +269,7 @@ export function VoiceStage({
   chatMessages = [],
   chatTypingNames = [],
   currentUserId = '',
+  token = '',
   onSendChatMessage,
   onChatTyping,
   onReconnectVoice,
@@ -191,10 +286,13 @@ export function VoiceStage({
   const [isExpanded, setIsExpanded] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [zoomLevel, setZoomLevel] = useState<1 | 1.5 | 2>(1);
+  const [cardSize, setCardSize] = useState<VoiceCardSize>(() => getInitialVoiceCardSize());
   const [chatOpen, setChatOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
   const [chatInput, setChatInput] = useState('');
+  const [chatAttachment, setChatAttachment] = useState<Attachment | null>(null);
+  const [chatUploading, setChatUploading] = useState(false);
   const [chatSending, setChatSending] = useState(false);
   const [chatError, setChatError] = useState('');
   const [seenCount, setSeenCount] = useState(chatMessages.length);
@@ -202,10 +300,22 @@ export function VoiceStage({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const chatFileInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimerRef = useRef<number | null>(null);
   const isTypingSentRef = useRef(false);
   const onChatTypingRef = useRef(onChatTyping);
   onChatTypingRef.current = onChatTyping;
+
+  const activeCardPreset =
+    VOICE_CARD_SIZE_OPTIONS.find((opt) => opt.id === cardSize) ?? VOICE_CARD_SIZE_OPTIONS[2];
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('duman_voice_card_size', cardSize);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [cardSize]);
 
   const unreadCount = chatOpen ? 0 : Math.max(0, chatMessages.length - seenCount);
 
@@ -227,15 +337,39 @@ export function VoiceStage({
     };
   }, []);
 
+  async function uploadChatFile(file: File) {
+    if (!token) {
+      setChatError('Dosya yüklemek için oturum gerekli.');
+      return;
+    }
+    setChatError('');
+    setChatUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const data = await apiFetch<{ attachment: Attachment }>('/api/uploads', {
+        method: 'POST',
+        token,
+        body: formData,
+      });
+      setChatAttachment(data.attachment);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Dosya yüklenemedi.');
+    } finally {
+      setChatUploading(false);
+    }
+  }
+
   async function handleChatSubmit(e: FormEvent) {
     e.preventDefault();
     const trimmed = chatInput.trim();
-    if (!trimmed || !onSendChatMessage || chatSending) return;
+    if ((!trimmed && !chatAttachment) || !onSendChatMessage || chatSending || chatUploading) return;
     setChatSending(true);
     setChatError('');
     try {
-      await onSendChatMessage(trimmed);
+      await onSendChatMessage({ content: trimmed, attachment: chatAttachment });
       setChatInput('');
+      setChatAttachment(null);
       if (isTypingSentRef.current) {
         isTypingSentRef.current = false;
         onChatTyping?.(false);
@@ -277,29 +411,44 @@ export function VoiceStage({
 
   const activeShare =
     screenShares.find((s) => s.socketId === selectedShareId) ?? screenShares[0] ?? null;
+  const activeStream = activeShare?.stream ?? null;
+  const shareIdsKey = screenShares.map((s) => s.socketId).join(',');
 
   useEffect(() => {
-    if (screenShares.length === 0) {
+    if (!shareIdsKey) {
       setSelectedShareId(null);
       setIsExpanded(false);
       setZoomLevel(1);
       if (document.fullscreenElement) {
         void document.exitFullscreen?.().catch(() => undefined);
       }
-    } else if (!selectedShareId || !screenShares.some((s) => s.socketId === selectedShareId)) {
-      setSelectedShareId(screenShares[0].socketId);
+      return;
     }
-  }, [screenShares, selectedShareId]);
+    const ids = shareIdsKey.split(',');
+    setSelectedShareId((prev) => (prev && ids.includes(prev) ? prev : ids[0]));
+  }, [shareIdsKey]);
 
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !activeShare) return;
-    el.srcObject = activeShare.stream;
-    void el.play().catch(() => undefined);
+    if (!el) return;
+    if (!activeStream) {
+      if (el.srcObject) el.srcObject = null;
+      return;
+    }
+    if (el.srcObject !== activeStream) {
+      el.srcObject = activeStream;
+    }
+    if (el.paused) {
+      void el.play().catch(() => undefined);
+    }
+  }, [activeStream]);
+
+  useEffect(() => {
+    const el = videoRef.current;
     return () => {
-      el.srcObject = null;
+      if (el) el.srcObject = null;
     };
-  }, [activeShare]);
+  }, []);
 
   useEffect(() => {
     function handleFsChange() {
@@ -308,7 +457,7 @@ export function VoiceStage({
       if (active) setIsExpanded(true);
     }
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && isExpanded && !document.fullscreenElement) {
+      if (e.key === 'Escape' && isExpanded && !document.fullscreenElement && !document.querySelector('[role="dialog"]')) {
         setIsExpanded(false);
         setZoomLevel(1);
       }
@@ -375,33 +524,33 @@ export function VoiceStage({
   );
 
   return (
-    <div className="flex flex-col h-full min-w-0 flex-1 bg-[#1E222B]">
+    <div className="flex flex-col h-full min-w-0 flex-1 bg-[#343B4A]">
       {!isTheater && (
-        <header className="min-h-14 shrink-0 px-3 sm:px-5 pt-[env(safe-area-inset-top)] border-b border-[#2B313E] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="min-h-12 sm:min-h-14 shrink-0 px-2.5 sm:px-4 pt-[env(safe-area-inset-top)] border-b border-[#444D61] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <button
               type="button"
               onClick={onOpenMobileNav}
               aria-label="Menüyü aç"
-              className="lg:hidden p-1.5 -ml-1 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors shrink-0"
+              className="min-[520px]:hidden p-1.5 -ml-1 text-[#B0BACB] hover:text-white hover:bg-[#3D4557] rounded-lg transition-colors shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <Volume2 className="w-5 h-5 text-emerald-400 shrink-0" />
-            <h1 className="text-[15px] font-semibold text-white truncate">{channelName}</h1>
-            <span className="hidden sm:inline text-xs text-[#7F8B9F] border-l border-[#2B313E] pl-3 whitespace-nowrap">
+            <Volume2 className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400 shrink-0" />
+            <h1 className="text-sm sm:text-[15px] font-semibold text-white truncate">{channelName}</h1>
+            <span className="hidden md:inline text-xs text-[#B0BACB] border-l border-[#444D61] pl-2.5 whitespace-nowrap">
               {participants.length} kişi · {livekitConfigured ? 'LiveKit' : turnConfigured ? 'WebRTC + TURN' : 'WebRTC P2P'}
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {screenShares.length > 0 && (
-              <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 rounded-md whitespace-nowrap">
+              <span className="hidden lg:inline-flex items-center gap-1.5 text-xs text-emerald-200 bg-emerald-500/20 border border-emerald-400/35 px-2 py-1 rounded-md whitespace-nowrap">
                 <MonitorUp className="w-3.5 h-3.5" />
                 <span>Canlı ekran</span>
               </span>
             )}
-            <span className="sm:hidden text-xs text-[#7F8B9F] whitespace-nowrap">
-              {participants.length} kişi
+            <span className="md:hidden text-[11px] text-[#B0BACB] whitespace-nowrap font-mono-tabular">
+              {participants.length}
             </span>
             {onReconnectVoice && (
               <button
@@ -409,7 +558,7 @@ export function VoiceStage({
                 onClick={onReconnectVoice}
                 title="Sesi yeniden bağla"
                 aria-label="Sesi yeniden bağla"
-                className="p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+                className="p-1.5 text-[#B0BACB] hover:text-white hover:bg-[#3D4557] rounded-lg transition-colors"
               >
                 <RefreshCw className="w-4 h-4" />
               </button>
@@ -423,16 +572,16 @@ export function VoiceStage({
                 }}
                 title="Sesli oda sohbetini aç / gizle"
                 aria-label="Sesli oda sohbetini aç / gizle"
-                className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                className={`relative inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                   chatOpen
-                    ? 'bg-[#4F6BF6]/20 text-white border border-[#4F6BF6]/40'
-                    : 'text-[#9AA4B8] hover:text-white hover:bg-[#252A35]'
+                    ? 'bg-[#5B73E8]/25 text-white border border-[#5B73E8]/50'
+                    : 'text-[#B0BACB] hover:text-white hover:bg-[#3D4557]'
                 }`}
               >
                 <MessageSquare className="w-4 h-4" />
-                <span className="hidden sm:inline">Sohbet</span>
+                <span className="hidden lg:inline">Sohbet</span>
                 {unreadCount > 0 && (
-                  <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-[#4F6BF6] text-white rounded-full leading-none">
+                  <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-[#5B73E8] text-white rounded-full leading-none">
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
@@ -446,8 +595,8 @@ export function VoiceStage({
                 aria-label="Üyeleri göster / gizle"
                 className={`p-1.5 rounded-lg transition-colors ${
                   showMembers
-                    ? 'bg-[#252A35] text-white'
-                    : 'text-[#9AA4B8] hover:text-white hover:bg-[#252A35]'
+                    ? 'bg-[#3D4557] text-white'
+                    : 'text-[#B0BACB] hover:text-white hover:bg-[#3D4557]'
                 }`}
               >
                 <Users className="w-4 h-4" />
@@ -462,7 +611,7 @@ export function VoiceStage({
           className={`flex-1 min-w-0 flex flex-col items-center ${
             isTheater
               ? 'p-0 overflow-hidden'
-              : 'overflow-y-auto px-4 sm:px-6 pt-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] justify-center gap-5'
+              : 'overflow-y-auto px-3 sm:px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] justify-center gap-3.5 sm:gap-5'
           }`}
         >
         {micError && !isTheater && (
@@ -512,7 +661,7 @@ export function VoiceStage({
                       ? 'Ekranın paylaşılıyor'
                       : `${activeShare.displayName} ekran paylaşıyor`}
                   </span>
-                  <span className="hidden sm:inline text-xs text-[#7F8B9F] truncate">
+                  <span className="hidden sm:inline text-xs text-[#94A0B5] truncate">
                     · {channelName} ({participants.length} kişi)
                   </span>
                 </div>
@@ -572,7 +721,7 @@ export function VoiceStage({
                   ? `relative flex-1 min-h-0 w-full flex items-center justify-center bg-black ${
                       zoomLevel > 1 ? 'overflow-auto' : 'overflow-hidden'
                     }`
-                  : `relative w-full bg-[#0D0F14] border border-[#2B313E] rounded-2xl overflow-hidden shadow-xl flex items-center justify-center`
+                  : `relative w-full bg-[#1C2029] border border-[#444D61] rounded-2xl overflow-hidden shadow-xl flex items-center justify-center`
               }
               onDoubleClick={toggleExpanded}
             >
@@ -650,8 +799,8 @@ export function VoiceStage({
                     }}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
                       activeShare.socketId === entry.socketId
-                        ? 'bg-[#4F6BF6]/20 border-[#4F6BF6] text-white'
-                        : 'bg-[#171A21] border-[#2B313E] text-[#9AA4B8] hover:text-white'
+                        ? 'bg-[#5B73E8]/25 border-[#5B73E8] text-white'
+                        : 'bg-[#2D3341] border-[#444D61] text-[#B0BACB] hover:text-white'
                     }`}
                   >
                     <MonitorUp className="w-3.5 h-3.5 text-emerald-400" />
@@ -752,63 +901,86 @@ export function VoiceStage({
 
         {/* Participants Grid (hidden in expanded theater mode) */}
         {!isTheater && (
-          <div
-            className={`w-full ${
-              activeShare
-                ? 'max-w-5xl grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5'
-                : 'max-w-3xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
-            }`}
-          >
-            {participants.map((p) => {
-              const isSelf = Boolean(mySocketId && p.socketId === mySocketId);
-              const connState = isSelf ? 'connected' : peerStates[p.socketId];
-              const isPeerFailed = connState === 'failed' || connState === 'disconnected';
-              const isPeerConnecting =
-                !isSelf && (connState === 'new' || connState === 'connecting');
-              const isSpeaking =
-                !isPeerFailed &&
-                !p.reconnecting &&
-                !p.muted &&
-                speakingSocketIds.includes(p.socketId);
-              return (
-              <div
-                key={p.socketId}
-                className={`flex items-center justify-center border rounded-2xl transition-all duration-150 ${
-                  isSpeaking
-                    ? 'bg-[#14251F] border-emerald-400 ring-2 ring-emerald-400/70 shadow-[0_0_26px_rgba(52,211,153,0.45)]'
-                    : isPeerFailed
-                      ? 'bg-[#171A21] border-red-500/45'
-                      : p.reconnecting
-                        ? 'bg-[#171A21] border-amber-500/40 opacity-80'
-                        : p.screenSharing
-                          ? 'bg-[#171A21] border-emerald-500/40'
-                          : 'bg-[#171A21] border-[#2B313E]'
-                } ${activeShare ? 'flex-row gap-2.5 p-3' : 'flex-col gap-3 p-6'}`}
-              >
-                <div
-                  className={`rounded-full shrink-0 transition-all duration-150 ${
-                    isSpeaking
-                      ? 'ring-3 ring-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.85)] scale-[1.03]'
-                      : ''
+          <div className="w-full flex flex-col items-center gap-2">
+            {/* 5-step card size presets */}
+            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#272C38]/85 border border-[#444D61]">
+              <span className="text-[10.5px] text-[#94A0B5] px-1.5 hidden sm:inline">Boyut</span>
+              {VOICE_CARD_SIZE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setCardSize(opt.id)}
+                  title={`Konuşma kutuları: ${opt.label}`}
+                  className={`px-2 py-0.5 rounded text-[10.5px] font-semibold transition-colors ${
+                    cardSize === opt.id
+                      ? 'bg-[#5B73E8] text-white keep-white'
+                      : 'text-[#B0BACB] hover:text-white hover:bg-[#3D4557]'
                   }`}
                 >
-                  <Avatar name={p.displayName} color={p.color} size={activeShare ? 'sm' : 'lg'} />
-                </div>
-                <div className={`min-w-0 ${activeShare ? 'text-left' : 'text-center'}`}>
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div
+              className={`w-full ${
+                activeShare ? activeCardPreset.shareGrid : activeCardPreset.normalGrid
+              }`}
+            >
+              {participants.map((p) => {
+                const isSelf = Boolean(mySocketId && p.socketId === mySocketId);
+                const connState = isSelf ? 'connected' : peerStates[p.socketId];
+                const isPeerFailed = connState === 'failed' || connState === 'disconnected';
+                const isPeerConnecting =
+                  !isSelf && (connState === 'new' || connState === 'connecting');
+                const isSpeaking =
+                  !isPeerFailed &&
+                  !p.reconnecting &&
+                  !p.muted &&
+                  speakingSocketIds.includes(p.socketId);
+                return (
+                <div
+                  key={p.socketId}
+                  className={`flex items-center justify-center border rounded-2xl transition-all duration-150 ${
+                    isSpeaking
+                      ? 'bg-[#203530] border-emerald-400 ring-2 ring-emerald-400/70 shadow-[0_0_24px_rgba(52,211,153,0.45)]'
+                      : isPeerFailed
+                        ? 'bg-[#2D3341] border-red-400/50'
+                        : p.reconnecting
+                          ? 'bg-[#2D3341] border-amber-400/45 opacity-80'
+                          : p.screenSharing
+                            ? 'bg-[#2D3341] border-emerald-400/45'
+                            : 'bg-[#2D3341] border-[#444D61]'
+                  } ${activeShare ? activeCardPreset.sharePad : activeCardPreset.normalPad}`}
+                >
                   <div
-                    className={`inline-block max-w-full text-sm font-medium truncate rounded-md transition-all duration-150 ${
+                    className={`rounded-full shrink-0 transition-all duration-150 ${
                       isSpeaking
-                        ? 'px-2.5 py-0.5 text-emerald-100 bg-emerald-500/20 border border-emerald-400/80 shadow-[0_0_16px_rgba(52,211,153,0.65)]'
-                        : 'text-white border border-transparent px-1'
+                        ? 'ring-3 ring-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.85)] scale-[1.03]'
+                        : ''
                     }`}
                   >
-                    {p.displayName}
+                    <Avatar
+                      name={p.displayName}
+                      color={p.color}
+                      size={activeShare ? activeCardPreset.shareAvatar : activeCardPreset.normalAvatar}
+                    />
                   </div>
-                  <div
-                    className={`text-xs text-[#8F9BB2] mt-1 flex items-center gap-1.5 ${
-                      activeShare ? 'justify-start' : 'justify-center'
-                    }`}
-                  >
+                  <div className={`min-w-0 ${activeShare ? 'text-left' : 'text-center'}`}>
+                    <div
+                      className={`inline-block max-w-full ${activeCardPreset.nameClass} font-medium truncate rounded-md transition-all duration-150 ${
+                        isSpeaking
+                          ? 'px-2.5 py-0.5 text-emerald-100 bg-emerald-500/20 border border-emerald-400/80 shadow-[0_0_16px_rgba(52,211,153,0.65)]'
+                          : 'text-white border border-transparent px-1'
+                      }`}
+                    >
+                      {p.displayName}
+                    </div>
+                    <div
+                      className={`${activeCardPreset.statusClass} text-[#B0BACB] mt-0.5 flex items-center gap-1 ${
+                        activeShare ? 'justify-start' : 'justify-center'
+                      }`}
+                    >
                     {isSpeaking ? (
                       <>
                         <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)] animate-pulse shrink-0" />
@@ -855,20 +1027,21 @@ export function VoiceStage({
               </div>
               );
             })}
+            </div>
           </div>
         )}
 
         {/* Normal Voice & Screen Share Controls */}
         {!isTheater && (
-          <div className="mt-2 sm:mt-4 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+          <div className="mt-1 sm:mt-3 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
               onClick={onToggleMute}
               title={muted ? 'Mikrofonu aç (.)' : 'Mikrofonu kapat (.)'}
-              className={`px-3.5 sm:px-4 py-2.5 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors whitespace-nowrap ${
+              className={`px-2.5 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                 muted
-                  ? 'bg-red-500/20 text-red-200 border border-red-500/40'
-                  : 'bg-[#252A35] text-white hover:bg-[#2F3645]'
+                  ? 'bg-red-500/20 text-red-100 border border-red-400/45'
+                  : 'bg-[#2D3341] text-white hover:bg-[#3D4557] border border-[#444D61]'
               }`}
             >
               {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -878,37 +1051,37 @@ export function VoiceStage({
             <button
               type="button"
               onClick={onToggleDeafen}
-              className={`px-3.5 sm:px-4 py-2.5 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors whitespace-nowrap ${
+              className={`px-2.5 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                 deafened
-                  ? 'bg-red-500/20 text-red-200 border border-red-500/40'
-                  : 'bg-[#252A35] text-white hover:bg-[#2F3645]'
+                  ? 'bg-red-500/20 text-red-100 border border-red-400/45'
+                  : 'bg-[#2D3341] text-white hover:bg-[#3D4557] border border-[#444D61]'
               }`}
             >
               {deafened ? <HeadphoneOff className="w-4 h-4" /> : <Headphones className="w-4 h-4" />}
-              <span>{deafened ? 'Kulaklığı aç' : 'Sağırlaştır'}</span>
+              <span className="hidden sm:inline">{deafened ? 'Kulaklığı aç' : 'Sağırlaştır'}</span>
             </button>
 
             <button
               type="button"
               onClick={onToggleScreenShare}
-              className={`px-3.5 sm:px-4 py-2.5 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors whitespace-nowrap ${
+              className={`px-2.5 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                 isScreenSharing
                   ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                  : 'bg-[#252A35] text-white hover:bg-[#2F3645]'
+                  : 'bg-[#2D3341] text-white hover:bg-[#3D4557] border border-[#444D61]'
               }`}
             >
               {isScreenSharing ? <MonitorOff className="w-4 h-4" /> : <MonitorUp className="w-4 h-4" />}
-              <span>{isScreenSharing ? 'Paylaşımı durdur' : 'Ekran paylaş'}</span>
+              <span className="hidden sm:inline">{isScreenSharing ? 'Durdur' : 'Ekran paylaş'}</span>
             </button>
 
             {activeShare && (
               <button
                 type="button"
                 onClick={toggleExpanded}
-                className="px-3.5 sm:px-4 py-2.5 rounded-xl text-sm font-medium bg-[#252A35] text-white hover:bg-[#2F3645] flex items-center gap-2 transition-colors whitespace-nowrap"
+                className="px-2.5 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium bg-[#2D3341] text-white hover:bg-[#3D4557] border border-[#444D61] flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <Expand className="w-4 h-4" />
-                <span>Ekranı büyüt</span>
+                <span className="hidden sm:inline">Büyüt</span>
               </button>
             )}
 
@@ -916,16 +1089,16 @@ export function VoiceStage({
               type="button"
               onClick={onOpenAudioSettings}
               title="Ses ayarları"
-              className="px-3.5 sm:px-4 py-2.5 rounded-xl text-sm font-medium bg-[#252A35] text-white hover:bg-[#2F3645] flex items-center gap-2 transition-colors whitespace-nowrap"
+              className="px-2.5 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium bg-[#2D3341] text-white hover:bg-[#3D4557] border border-[#444D61] flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <SlidersHorizontal className="w-4 h-4" />
-              <span>Ses ayarları</span>
+              <span className="hidden md:inline">Ses ayarları</span>
             </button>
 
             <button
               type="button"
               onClick={onLeave}
-              className="px-3.5 sm:px-4 py-2.5 rounded-xl text-sm font-medium bg-red-600 hover:bg-red-500 text-white flex items-center gap-2 transition-colors whitespace-nowrap"
+              className="px-2.5 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium bg-red-600 hover:bg-red-500 text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <PhoneOff className="w-4 h-4" />
               <span>Ayrıl</span>
@@ -934,14 +1107,14 @@ export function VoiceStage({
         )}
         </div>
 
-        {/* Inline Voice Lobby Chat Panel (docked on desktop, overlay drawer on mobile) */}
+        {/* Inline Voice Lobby Chat Panel (fluid docked panel on md+, overlay drawer below md) */}
         {onSendChatMessage && chatOpen && !isTheater && (
-          <aside className="absolute inset-y-0 right-0 z-30 w-[min(320px,100vw)] lg:static lg:z-auto lg:w-80 xl:w-96 shrink-0 bg-[#151820] border-l border-[#2B313E] flex flex-col shadow-2xl lg:shadow-none">
-            <div className="h-12 shrink-0 px-3.5 border-b border-[#2B313E] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <MessageSquare className="w-4 h-4 text-[#8BA0FF] shrink-0" />
+          <aside className="absolute inset-y-0 right-0 z-30 w-[min(280px,100vw)] md:static md:z-auto md:w-[clamp(175px,24vw,300px)] shrink-0 bg-[#2D3341] border-l border-[#444D61] flex flex-col shadow-2xl md:shadow-none">
+            <div className="h-11 shrink-0 px-3 border-b border-[#444D61] flex items-center justify-between gap-2 bg-[#272C38]/70">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <MessageSquare className="w-3.5 h-3.5 text-[#A8B8FF] shrink-0" />
                 <span className="text-xs font-semibold text-white truncate">Oda sohbeti</span>
-                <span className="text-[11px] text-[#7F8B9F] whitespace-nowrap">
+                <span className="text-[10.5px] text-[#B0BACB] whitespace-nowrap font-mono-tabular">
                   ({chatMessages.length})
                 </span>
               </div>
@@ -950,15 +1123,15 @@ export function VoiceStage({
                 onClick={() => setChatOpen(false)}
                 aria-label="Sohbeti gizle"
                 title="Sohbeti gizle"
-                className="p-1 text-[#8F9BB2] hover:text-white hover:bg-[#252A35] rounded-md transition-colors"
+                className="p-1 text-[#B0BACB] hover:text-white hover:bg-[#3D4557] rounded-md transition-colors"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-2.5 chat-scroll">
               {chatMessages.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center text-center px-4 text-xs text-[#7F8B9F]">
+                <div className="h-full flex flex-col items-center justify-center text-center px-4 text-xs text-[#94A0B5]">
                   <MessageSquare className="w-6 h-6 mb-2 opacity-50" />
                   <p>Bu sesli odadan ilk mesajı sen gönder.</p>
                 </div>
@@ -981,23 +1154,47 @@ export function VoiceStage({
                           >
                             {msg.authorName}
                           </span>
-                          <span className="text-[10px] text-[#6D778B] shrink-0">{time}</span>
+                          <span className="text-[10px] text-[#8E9AAE] shrink-0">{time}</span>
                         </div>
                         {msg.content && (
                           <p className="text-xs text-[#D5DCE8] break-words whitespace-pre-wrap leading-relaxed">
                             {msg.content}
                           </p>
                         )}
-                        {msg.attachment && (
-                          <a
-                            href={msg.attachment.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-block mt-1 text-[11px] text-[#8BA0FF] hover:underline truncate max-w-full"
-                          >
-                            {msg.attachment.name}
-                          </a>
-                        )}
+                        {msg.attachment &&
+                          msg.attachment.url.startsWith('/api/uploads/') &&
+                          (msg.attachment.isImage ? (
+                            <a
+                              href={msg.attachment.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-block mt-1.5 rounded-lg overflow-hidden border border-[#444D61] max-w-full"
+                            >
+                              <img
+                                src={msg.attachment.url}
+                                alt={msg.attachment.name}
+                                referrerPolicy="no-referrer"
+                                className="max-h-44 max-w-full w-auto object-cover bg-[#232732]"
+                              />
+                            </a>
+                          ) : (
+                            <a
+                              href={msg.attachment.url}
+                              download={msg.attachment.name}
+                              className="mt-1.5 flex items-center gap-2 px-2.5 py-1.5 bg-[#232732] border border-[#444D61] hover:border-[#5B73E8] rounded-lg transition-colors max-w-full"
+                            >
+                              <FileText className="w-4 h-4 text-[#A8B8FF] shrink-0" />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[11px] font-medium text-white truncate">
+                                  {msg.attachment.name}
+                                </div>
+                                <div className="text-[10px] font-mono-tabular text-[#94A0B5]">
+                                  {formatFileSize(msg.attachment.size)}
+                                </div>
+                              </div>
+                              <Download className="w-3.5 h-3.5 text-[#B0BACB] shrink-0" />
+                            </a>
+                          ))}
                       </div>
                     </div>
                   );
@@ -1007,7 +1204,7 @@ export function VoiceStage({
             </div>
 
             {chatTypingNames.length > 0 && (
-              <div className="px-3 pb-1 text-[11px] text-[#8F9BB2] truncate">
+              <div className="px-3 pb-1 text-[11px] text-[#94A0B5] truncate">
                 {chatTypingNames.join(', ')} yazıyor...
               </div>
             )}
@@ -1018,23 +1215,83 @@ export function VoiceStage({
               </div>
             )}
 
+            {chatAttachment && (
+              <div className="mx-2 mb-1.5 px-2 py-1.5 bg-[#232732] border border-[#444D61] rounded-lg flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {chatAttachment.isImage && chatAttachment.url.startsWith('/api/uploads/') ? (
+                    <img
+                      src={chatAttachment.url}
+                      alt={chatAttachment.name}
+                      className="w-7 h-7 rounded object-cover shrink-0 border border-[#444D61]"
+                    />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5 text-[#A8B8FF] shrink-0" />
+                  )}
+                  <span className="text-white truncate">{chatAttachment.name}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChatAttachment(null)}
+                  aria-label="Eki kaldır"
+                  className="text-[#B0BACB] hover:text-white shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             <form
               onSubmit={(e) => void handleChatSubmit(e)}
-              className="p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-[#2B313E] flex items-center gap-2 shrink-0"
+              className="p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-[#444D61] flex items-center gap-1.5 shrink-0"
             >
+              <input
+                ref={chatFileInputRef}
+                type="file"
+                className="hidden"
+                accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.txt,.csv,.zip,.mp3,.wav,.ogg,.mp4,.webm"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void uploadChatFile(file);
+                }}
+              />
+              <button
+                type="button"
+                disabled={chatUploading || !token}
+                onClick={() => chatFileInputRef.current?.click()}
+                title="Resim veya dosya ekle"
+                aria-label="Resim veya dosya ekle"
+                className="p-1.5 rounded-lg text-[#B0BACB] hover:text-white hover:bg-[#3D4557] disabled:opacity-45 transition-colors shrink-0"
+              >
+                {chatUploading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Paperclip className="w-3.5 h-3.5" />
+                )}
+              </button>
               <input
                 type="text"
                 maxLength={2000}
                 value={chatInput}
                 onChange={(e) => handleChatInputChange(e.target.value)}
+                onPaste={(e) => {
+                  const item = Array.from(e.clipboardData.items).find((it) =>
+                    it.type.startsWith('image/')
+                  );
+                  const file = item?.getAsFile();
+                  if (file) {
+                    e.preventDefault();
+                    void uploadChatFile(file);
+                  }
+                }}
                 placeholder={`${channelName} odasına yaz...`}
-                className="flex-1 min-w-0 px-3 py-2 text-xs bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#6D778B] focus:outline-none focus:border-[#4F6BF6]"
+                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white placeholder-[#828FA6] focus:outline-none focus:border-[#5B73E8]"
               />
               <button
                 type="submit"
-                disabled={chatSending || !chatInput.trim()}
+                disabled={chatSending || chatUploading || (!chatInput.trim() && !chatAttachment)}
                 aria-label="Mesaj gönder"
-                className="p-2 rounded-lg bg-[#4F6BF6] hover:bg-[#425CE0] disabled:opacity-50 text-white transition-colors shrink-0"
+                className="p-1.5 rounded-lg bg-[#5B73E8] hover:bg-[#4D64D8] disabled:opacity-50 text-white keep-white transition-colors shrink-0"
               >
                 <Send className="w-3.5 h-3.5" />
               </button>

@@ -327,14 +327,14 @@ function openDisplayPicker(audioRequested) {
     }));
 
     const picker = new BrowserWindow({
-      width: 760,
-      height: 540,
-      minWidth: 520,
-      minHeight: 400,
+      width: 640,
+      height: 460,
+      minWidth: 420,
+      minHeight: 340,
       parent: mainWindow || undefined,
       modal: Boolean(mainWindow),
       title: 'Ekran veya Uygulama Seç',
-      backgroundColor: '#14171e',
+      backgroundColor: '#2D3341',
       autoHideMenuBar: true,
       resizable: true,
       webPreferences: {
@@ -473,7 +473,7 @@ function createWindow() {
     minHeight: 560,
     title: 'Duman',
     icon: ICON_PATH,
-    backgroundColor: '#111318',
+    backgroundColor: '#343B4A',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -487,6 +487,7 @@ function createWindow() {
   });
 
   ipcMain.removeAllListeners('call:notify');
+  ipcMain.removeAllListeners('message:notify');
   ipcMain.removeAllListeners('app:focus');
   ipcMain.removeAllListeners('app:reload');
   ipcMain.removeHandler('update:get-version');
@@ -649,6 +650,45 @@ function createWindow() {
         if (!mainWindow.isVisible()) mainWindow.show();
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.focus();
+      });
+      n.show();
+    }
+  });
+
+  ipcMain.on('message:notify', (event, payload) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    const title =
+      payload && typeof payload.title === 'string'
+        ? payload.title.slice(0, 80)
+        : 'Yeni mesaj';
+    const body =
+      payload && typeof payload.body === 'string'
+        ? payload.body.slice(0, 180)
+        : '';
+    const channelId = payload && typeof payload.channelId === 'string' ? payload.channelId : '';
+    const isDm = Boolean(payload && payload.isDm);
+
+    if (!mainWindow.isFocused()) {
+      mainWindow.flashFrame(true);
+      mainWindow.once('focus', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(false);
+      });
+    }
+
+    if (Notification.isSupported()) {
+      const n = new Notification({
+        title,
+        body,
+        icon: ICON_PATH,
+      });
+      n.on('click', () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        if (!mainWindow.isVisible()) mainWindow.show();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+        if (channelId) {
+          mainWindow.webContents.send('message:focus', { channelId, isDm });
+        }
       });
       n.show();
     }

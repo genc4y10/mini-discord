@@ -1,6 +1,22 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { X, Copy, Check, RefreshCw, Hash, Volume2, Download } from 'lucide-react';
-import type { ServerSummary, UserProfile } from '../types';
+import {
+  X,
+  Copy,
+  Check,
+  RefreshCw,
+  Hash,
+  Volume2,
+  Download,
+  Server,
+  UserPlus,
+  UserCog,
+  Link2,
+  Pencil,
+  Trash2,
+} from 'lucide-react';
+import type { Channel, ServerSummary, UserProfile } from '../types';
+import type { ThemeId } from '../lib/themes';
+import { ThemePickerGrid } from './ThemePicker';
 
 interface DesktopUpdateProgress {
   phase: 'downloading' | 'installing' | 'error';
@@ -36,37 +52,64 @@ function getDesktopAppBridge(): DesktopAppBridge | undefined {
 function ModalFrame({
   title,
   subtitle,
+  icon,
+  maxWidthClass = 'max-w-[360px]',
   onClose,
   children,
 }: {
   title: string;
   subtitle?: string;
+  icon?: ReactNode;
+  maxWidthClass?: string;
   onClose: () => void;
   children: ReactNode;
 }) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/55 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md max-h-[90dvh] flex flex-col bg-[#171A21] border border-[#2B313E] rounded-2xl shadow-2xl overflow-hidden">
-        <div className="flex items-start justify-between gap-4 px-5 sm:px-6 pt-5 sm:pt-6 pb-4 shrink-0">
-          <div>
-            <h2 className="text-lg font-semibold text-white">{title}</h2>
-            {subtitle && <p className="text-sm text-[#9AA4B8] mt-1">{subtitle}</p>}
+      <div
+        role="dialog"
+        aria-modal="true"
+        className={`w-full ${maxWidthClass} max-h-[88dvh] flex flex-col bg-[#2D3341] border border-[#444D61] rounded-xl shadow-2xl overflow-hidden`}
+      >
+        <div className="flex items-start justify-between gap-3 px-4 pt-4 pb-3 border-b border-[#3D4557] bg-[#272C38]/80 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {icon && (
+              <div className="w-8 h-8 rounded-lg bg-[#5B73E8]/20 border border-[#5B73E8]/35 text-[#A8B8FF] flex items-center justify-center shrink-0">
+                {icon}
+              </div>
+            )}
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-white truncate">{title}</h2>
+              {subtitle && <p className="text-[11px] text-[#B0BACB] truncate mt-0.5">{subtitle}</p>}
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Kapat"
-            className="p-1.5 text-[#9AA4B8] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+            aria-label="Kapat (ESC)"
+            title="Kapat (ESC)"
+            className="p-1 text-[#B0BACB] hover:text-white hover:bg-[#3D4557] rounded-md transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="px-5 sm:px-6 pb-5 sm:pb-6 overflow-y-auto flex-1">{children}</div>
+        <div className="px-4 py-3.5 overflow-y-auto chat-scroll flex-1">{children}</div>
       </div>
     </div>
   );
@@ -107,26 +150,27 @@ export function ServerActionModal({
 
   return (
     <ModalFrame
-      title={tab === 'create' ? 'Yeni sunucu oluştur' : 'Bir sunucuya katıl'}
+      title={tab === 'create' ? 'Yeni sunucu' : 'Sunucuya katıl'}
       subtitle={
         tab === 'create'
-          ? 'Kendi metin ve ses kanallarını barındıran bir alan aç.'
-          : 'Arkadaşından aldığın 6–7 haneli davet kodunu gir.'
+          ? 'Metin ve ses kanalları için alan aç.'
+          : 'Arkadaşının paylaştığı davet kodunu gir.'
       }
+      icon={<Server className="w-4 h-4" />}
       onClose={onClose}
     >
-      <div className="flex items-center gap-1 p-1 bg-[#111318] border border-[#2B313E] rounded-lg mb-5">
+      <div className="flex items-center gap-1 p-0.5 bg-[#232732] border border-[#444D61] rounded-lg mb-3.5">
         <button
           type="button"
           onClick={() => {
             setTab('create');
             setError('');
           }}
-          className={`flex-1 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-            tab === 'create' ? 'bg-[#252A35] text-white' : 'text-[#9AA4B8] hover:text-white'
+          className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            tab === 'create' ? 'bg-[#3D4557] text-white' : 'text-[#B0BACB] hover:text-white'
           }`}
         >
-          Sunucu oluştur
+          Oluştur
         </button>
         <button
           type="button"
@@ -134,61 +178,63 @@ export function ServerActionModal({
             setTab('join');
             setError('');
           }}
-          className={`flex-1 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-            tab === 'join' ? 'bg-[#252A35] text-white' : 'text-[#9AA4B8] hover:text-white'
+          className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            tab === 'join' ? 'bg-[#3D4557] text-white' : 'text-[#B0BACB] hover:text-white'
           }`}
         >
-          Davet kodu ile katıl
+          Kod ile katıl
         </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-3">
         {tab === 'create' ? (
           <div>
-            <label className="block text-xs font-medium text-[#B7C0D1] mb-1.5">Sunucu adı</label>
+            <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1">Sunucu adı</label>
             <input
               type="text"
               required
+              autoFocus
               minLength={2}
               maxLength={40}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Örn: Hafta Sonu Ekibi"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6]"
+              className="w-full px-3 py-2 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white placeholder-[#828FA6] focus:outline-none focus:border-[#5B73E8]"
             />
           </div>
         ) : (
           <div>
-            <label className="block text-xs font-medium text-[#B7C0D1] mb-1.5">Davet kodu</label>
+            <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1">Davet kodu</label>
             <input
               type="text"
               required
+              autoFocus
               value={code}
               onChange={(e) => setCode(e.target.value.toUpperCase())}
               placeholder="Örn: MERKEZ1"
-              className="w-full px-3.5 py-2.5 text-sm font-mono-tabular uppercase bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6]"
+              className="w-full px-3 py-2 text-xs font-mono-tabular uppercase bg-[#232732] border border-[#444D61] rounded-lg text-white placeholder-[#828FA6] focus:outline-none focus:border-[#5B73E8]"
             />
           </div>
         )}
 
         {error && (
-          <div className="px-3.5 py-2 text-xs text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg">
+          <div className="px-3 py-1.5 text-[11px] text-red-100 bg-red-500/20 border border-red-400/35 rounded-lg">
             {error}
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2 pt-2">
+        <div className="flex items-center justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-sm text-[#B7C0D1] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+            className="px-3 py-1.5 text-xs text-[#D1D8E5] hover:text-white hover:bg-[#3D4557] rounded-lg transition-colors"
           >
             Vazgeç
           </button>
           <button
             type="submit"
             disabled={busy}
-            className="px-4 py-2 text-sm font-medium bg-[#4F6BF6] hover:bg-[#425CE0] disabled:opacity-60 text-white rounded-lg transition-colors"
+            className="px-3.5 py-1.5 text-xs font-medium bg-[#5B73E8] hover:bg-[#4D64D8] disabled:opacity-60 text-white rounded-lg transition-colors"
           >
             {busy ? 'Bekleyin...' : tab === 'create' ? 'Oluştur' : 'Katıl'}
           </button>
@@ -229,96 +275,245 @@ export function CreateChannelModal({
 
   return (
     <ModalFrame
-      title="Yeni kanal oluştur"
-      subtitle="Metin yazışması veya sesli görüşme için kanal ekle."
+      title="Yeni kanal"
+      subtitle="Metin veya sesli oda ekle."
+      icon={type === 'voice' ? <Volume2 className="w-4 h-4" /> : <Hash className="w-4 h-4" />}
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-3">
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => setType('text')}
-            className={`flex items-center gap-2.5 p-3 rounded-lg border text-left transition-colors ${
+            className={`flex items-center gap-2 p-2.5 rounded-lg border text-left transition-colors ${
               type === 'text'
-                ? 'bg-[#252A35] border-[#4F6BF6] text-white'
-                : 'bg-[#111318] border-[#2B313E] text-[#9AA4B8] hover:text-white'
+                ? 'bg-[#3D4557] border-[#5B73E8] text-white'
+                : 'bg-[#232732] border-[#444D61] text-[#B0BACB] hover:text-white'
             }`}
           >
             <Hash className="w-4 h-4 shrink-0" />
-            <div>
-              <div className="text-sm font-medium">Metin</div>
-              <div className="text-[11px] text-[#8490A7]">Mesaj ve dosya</div>
+            <div className="min-w-0">
+              <div className="text-xs font-medium">Metin</div>
+              <div className="text-[10px] text-[#94A0B5] truncate">Mesaj, dosya</div>
             </div>
           </button>
           <button
             type="button"
             onClick={() => setType('voice')}
-            className={`flex items-center gap-2.5 p-3 rounded-lg border text-left transition-colors ${
+            className={`flex items-center gap-2 p-2.5 rounded-lg border text-left transition-colors ${
               type === 'voice'
-                ? 'bg-[#252A35] border-[#4F6BF6] text-white'
-                : 'bg-[#111318] border-[#2B313E] text-[#9AA4B8] hover:text-white'
+                ? 'bg-[#3D4557] border-[#5B73E8] text-white'
+                : 'bg-[#232732] border-[#444D61] text-[#B0BACB] hover:text-white'
             }`}
           >
             <Volume2 className="w-4 h-4 shrink-0" />
-            <div>
-              <div className="text-sm font-medium">Sesli</div>
-              <div className="text-[11px] text-[#8490A7]">Anlık görüşme</div>
+            <div className="min-w-0">
+              <div className="text-xs font-medium">Sesli</div>
+              <div className="text-[10px] text-[#94A0B5] truncate">Anlık görüşme</div>
             </div>
           </button>
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-[#B7C0D1] mb-1.5">Kanal adı</label>
+          <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1">Kanal adı</label>
           <input
             type="text"
             required
+            autoFocus
             minLength={2}
             maxLength={40}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder={type === 'text' ? 'ornek-kanal' : 'Toplantı Odası'}
-            className="w-full px-3.5 py-2.5 text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6]"
+            className="w-full px-3 py-2 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white placeholder-[#828FA6] focus:outline-none focus:border-[#5B73E8]"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-[#B7C0D1] mb-1.5">Konu (isteğe bağlı)</label>
+          <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1">Konu (opsiyonel)</label>
           <input
             type="text"
             maxLength={120}
             value={topic}
             onChange={(e) => setTopic(e.target.value)}
-            placeholder="Bu kanalda neler konuşuluyor?"
-            className="w-full px-3.5 py-2.5 text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6]"
+            placeholder="Kısa açıklama..."
+            className="w-full px-3 py-2 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white placeholder-[#828FA6] focus:outline-none focus:border-[#5B73E8]"
           />
         </div>
 
         {error && (
-          <div className="px-3.5 py-2 text-xs text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg">
+          <div className="px-3 py-1.5 text-[11px] text-red-100 bg-red-500/20 border border-red-400/35 rounded-lg">
             {error}
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2 pt-2">
+        <div className="flex items-center justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-sm text-[#B7C0D1] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+            className="px-3 py-1.5 text-xs text-[#D1D8E5] hover:text-white hover:bg-[#3D4557] rounded-lg transition-colors"
           >
             Vazgeç
           </button>
           <button
             type="submit"
             disabled={busy}
-            className="px-4 py-2 text-sm font-medium bg-[#4F6BF6] hover:bg-[#425CE0] disabled:opacity-60 text-white rounded-lg transition-colors"
+            className="px-3.5 py-1.5 text-xs font-medium bg-[#5B73E8] hover:bg-[#4D64D8] disabled:opacity-60 text-white rounded-lg transition-colors"
           >
-            {busy ? 'Oluşturuluyor...' : 'Kanalı ekle'}
+            {busy ? 'Ekleniyor...' : 'Oluştur'}
           </button>
         </div>
       </form>
     </ModalFrame>
   );
 }
+
+export function EditChannelModal({
+  channel,
+  canDelete,
+  onClose,
+  onSave,
+  onDelete,
+}: {
+  channel: Channel;
+  canDelete: boolean;
+  onClose: () => void;
+  onSave: (channelId: string, patch: { name: string; topic: string }) => Promise<void>;
+  onDelete: (channelId: string) => Promise<void>;
+}) {
+  const [name, setName] = useState(channel.name);
+  const [topic, setTopic] = useState(channel.topic);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      await onSave(channel.id, { name: name.trim(), topic: topic.trim() });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Kanal güncellenemedi.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDelete() {
+    setError('');
+    setBusy(true);
+    try {
+      await onDelete(channel.id);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Kanal silinemedi.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ModalFrame
+      title={channel.type === 'voice' ? 'Ses kanalını düzenle' : 'Metin kanalını düzenle'}
+      subtitle={channel.type === 'voice' ? channel.name : `#${channel.name}`}
+      icon={<Pencil className="w-4 h-4" />}
+      maxWidthClass="max-w-[360px]"
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3">
+        <div>
+          <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1">Kanal adı</label>
+          <input
+            type="text"
+            required
+            autoFocus
+            minLength={2}
+            maxLength={40}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="w-full px-3 py-2 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white placeholder-[#828FA6] focus:outline-none focus:border-[#5B73E8]"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1">Konu (opsiyonel)</label>
+          <input
+            type="text"
+            maxLength={120}
+            value={topic}
+            onChange={(e) => setTopic(e.target.value)}
+            placeholder="Kısa açıklama..."
+            className="w-full px-3 py-2 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white placeholder-[#828FA6] focus:outline-none focus:border-[#5B73E8]"
+          />
+        </div>
+
+        {error && (
+          <div className="px-3 py-1.5 text-[11px] text-red-100 bg-red-500/20 border border-red-400/35 rounded-lg">
+            {error}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-2 pt-1">
+          {canDelete ? (
+            confirmDelete ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleDelete()}
+                  className="px-2.5 py-1.5 text-[11px] font-medium bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white rounded-lg transition-colors"
+                >
+                  Silmeyi onayla
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmDelete(false)}
+                  className="px-2 py-1.5 text-[11px] text-[#B0BACB] hover:text-white rounded-lg transition-colors"
+                >
+                  İptal
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-red-200 hover:text-white hover:bg-red-500/25 border border-red-400/30 rounded-lg transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Sil</span>
+              </button>
+            )
+          ) : (
+            <span />
+          )}
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 text-xs text-[#D1D8E5] hover:text-white hover:bg-[#3D4557] rounded-lg transition-colors"
+            >
+              Vazgeç
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-3.5 py-1.5 text-xs font-medium bg-[#5B73E8] hover:bg-[#4D64D8] disabled:opacity-60 text-white rounded-lg transition-colors"
+            >
+              {busy ? 'Kaydediliyor...' : 'Kaydet'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </ModalFrame>
+  );
+}
+
+const INVITE_BASE_URL = 'https://mini-discord-byvz.onrender.com/';
 
 export function InviteModal({
   server,
@@ -331,63 +526,92 @@ export function InviteModal({
   onClose: () => void;
   onRegenerate: () => Promise<void>;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'none' | 'code' | 'link'>('none');
   const [busy, setBusy] = useState(false);
 
-  async function handleCopy() {
+  const inviteLink = `${INVITE_BASE_URL}?invite=${encodeURIComponent(server.inviteCode)}`;
+
+  async function copyText(text: string, kind: 'code' | 'link') {
     try {
-      await navigator.clipboard.writeText(server.inviteCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(kind);
+      setTimeout(() => setCopiedKey('none'), 1800);
     } catch {
-      setCopied(false);
+      setCopiedKey('none');
     }
   }
 
   return (
     <ModalFrame
-      title={`${server.name} davet kodu`}
-      subtitle="Bu kodu paylaşarak arkadaşlarını sunucuya davet edebilirsin."
+      title={`${server.name} · Davet`}
+      subtitle="Linki veya kodu paylaşarak direkt davet et."
+      icon={<UserPlus className="w-4 h-4" />}
+      maxWidthClass="max-w-[380px]"
       onClose={onClose}
     >
-      <div className="flex items-center gap-2 p-2 pl-4 bg-[#111318] border border-[#2B313E] rounded-lg">
-        <span className="flex-1 text-lg font-mono-tabular font-semibold tracking-widest text-white">
-          {server.inviteCode}
-        </span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="px-3 py-2 text-xs font-medium bg-[#4F6BF6] hover:bg-[#425CE0] text-white rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap"
-        >
-          {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? 'Kopyalandı' : 'Kopyala'}</span>
-        </button>
-      </div>
+      <div className="space-y-3">
+        <div>
+          <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1 flex items-center gap-1">
+            <Link2 className="w-3.5 h-3.5 text-[#A8B8FF]" />
+            <span>Direkt davet linki</span>
+          </label>
+          <div className="flex items-center gap-1.5 p-1.5 pl-2.5 bg-[#232732] border border-[#444D61] rounded-lg">
+            <span className="flex-1 text-[11px] font-mono-tabular text-[#E5EAF2] truncate">
+              {inviteLink}
+            </span>
+            <button
+              type="button"
+              onClick={() => void copyText(inviteLink, 'link')}
+              className="px-2.5 py-1.5 text-[11px] font-medium bg-[#5B73E8] hover:bg-[#4D64D8] text-white rounded-md transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              {copiedKey === 'link' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+              <span>{copiedKey === 'link' ? 'Kopyalandı' : 'Linki kopyala'}</span>
+            </button>
+          </div>
+        </div>
 
-      {isOwner && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              await onRegenerate();
-            } finally {
-              setBusy(false);
-            }
-          }}
-          className="mt-4 inline-flex items-center gap-2 text-xs text-[#9AA4B8] hover:text-white transition-colors"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-          <span>Yeni davet kodu oluştur</span>
-        </button>
-      )}
+        <div>
+          <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1">Davet kodu</label>
+          <div className="flex items-center gap-2 p-1.5 pl-3 bg-[#232732] border border-[#444D61] rounded-lg">
+            <span className="flex-1 text-sm font-mono-tabular font-semibold tracking-widest text-white">
+              {server.inviteCode}
+            </span>
+            <button
+              type="button"
+              onClick={() => void copyText(server.inviteCode, 'code')}
+              className="px-2.5 py-1.5 text-[11px] font-medium bg-[#343B4A] hover:bg-[#3D4557] text-[#E5EAF2] border border-[#444D61] rounded-md transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              {copiedKey === 'code' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+              <span>{copiedKey === 'code' ? 'Kopyalandı' : 'Kodu kopyala'}</span>
+            </button>
+          </div>
+        </div>
+
+        {isOwner && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onRegenerate();
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 text-[11px] text-[#B0BACB] hover:text-white transition-colors"
+          >
+            <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
+            <span>Yeni kod üret</span>
+          </button>
+        )}
+      </div>
     </ModalFrame>
   );
 }
 
 const PROFILE_COLORS = [
-  '#4F6BF6',
+  '#5B73E8',
   '#10B981',
   '#F59E0B',
   '#EC4899',
@@ -399,10 +623,14 @@ const PROFILE_COLORS = [
 
 export function ProfileModal({
   user,
+  activeTheme,
+  onChangeTheme,
   onClose,
   onSave,
 }: {
   user: UserProfile;
+  activeTheme?: ThemeId;
+  onChangeTheme?: (id: ThemeId) => void;
   onClose: () => void;
   onSave: (patch: { displayName: string; statusText: string; bio: string; color: string }) => Promise<void>;
 }) {
@@ -520,7 +748,6 @@ export function ProfileModal({
       return;
     }
 
-    // Web / PWA: trigger service worker update check and query latest desktop release
     try {
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker
@@ -529,29 +756,21 @@ export function ProfileModal({
           .catch(() => {});
       }
       const res = await fetch('/api/desktop/latest-version?refresh=1', { cache: 'no-store' });
-      if (!res.ok) {
-        throw new Error('Sürüm bilgisi alınamadı.');
-      }
+      if (!res.ok) throw new Error('Sürüm bilgisi alınamadı.');
       const data = (await res.json()) as {
         version?: string;
         downloadAvailable?: boolean;
         notes?: string;
       };
       const latestVersion = data.version || '1.0.0';
-      const downloadAvailable = Boolean(data.downloadAvailable);
       setLatestServerVersion(latestVersion);
       setUpdateInfo({
         latestVersion,
-        downloadAvailable,
+        downloadAvailable: Boolean(data.downloadAvailable),
         notes: data.notes,
       });
-      if (downloadAvailable) {
-        setUpdateState('up-to-date');
-        setUpdateMessage(`Web uygulaması güncel. Masaüstü sürüm: v${latestVersion}`);
-      } else {
-        setUpdateState('up-to-date');
-        setUpdateMessage(`Web uygulaması güncel. Masaüstü sürüm: v${latestVersion}`);
-      }
+      setUpdateState('up-to-date');
+      setUpdateMessage(`Web uygulaması güncel. Masaüstü sürüm: v${latestVersion}`);
     } catch (err) {
       setUpdateState('error');
       setUpdateMessage(err instanceof Error ? err.message : 'Güncelleme kontrol edilemedi.');
@@ -593,55 +812,62 @@ export function ProfileModal({
     updateState === 'checking' || updateState === 'downloading' || updateState === 'installing';
 
   return (
-    <ModalFrame title="Profil ayarları" subtitle={`@${user.username}`} onClose={onClose}>
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label className="block text-xs font-medium text-[#B7C0D1] mb-1.5">Görünen ad</label>
-          <input
-            type="text"
-            required
-            minLength={2}
-            maxLength={32}
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            className="w-full px-3.5 py-2.5 text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white focus:outline-none focus:border-[#4F6BF6]"
-          />
+    <ModalFrame
+      title="Profil ayarları"
+      subtitle={`@${user.username}`}
+      icon={<UserCog className="w-4 h-4" />}
+      maxWidthClass="max-w-[380px]"
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1">Görünen ad</label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              maxLength={32}
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              className="w-full px-2.5 py-1.5 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white focus:outline-none focus:border-[#5B73E8]"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1">Durum notu</label>
+            <input
+              type="text"
+              maxLength={60}
+              value={statusText}
+              onChange={(e) => setStatusText(e.target.value)}
+              placeholder="Örn: Müsait"
+              className="w-full px-2.5 py-1.5 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white placeholder-[#828FA6] focus:outline-none focus:border-[#5B73E8]"
+            />
+          </div>
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-[#B7C0D1] mb-1.5">Durum notu</label>
-          <input
-            type="text"
-            maxLength={60}
-            value={statusText}
-            onChange={(e) => setStatusText(e.target.value)}
-            placeholder="Örn: Kod yazıyorum"
-            className="w-full px-3.5 py-2.5 text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6]"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-[#B7C0D1] mb-1.5">Hakkımda</label>
+          <label className="block text-[11px] font-medium text-[#D1D8E5] mb-1">Hakkımda</label>
           <textarea
             rows={2}
             maxLength={160}
             value={bio}
             onChange={(e) => setBio(e.target.value)}
             placeholder="Kısa bir açıklama..."
-            className="w-full px-3.5 py-2.5 text-sm bg-[#111318] border border-[#2B313E] rounded-lg text-white placeholder-[#5F697D] focus:outline-none focus:border-[#4F6BF6] resize-none"
+            className="w-full px-2.5 py-1.5 text-xs bg-[#232732] border border-[#444D61] rounded-lg text-white placeholder-[#828FA6] focus:outline-none focus:border-[#5B73E8] resize-none"
           />
         </div>
 
-        <div>
-          <span className="block text-xs font-medium text-[#B7C0D1] mb-2">Profil rengi</span>
-          <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <span className="text-[11px] font-medium text-[#D1D8E5]">Profil rengi</span>
+          <div className="flex items-center gap-1.5 flex-wrap">
             {PROFILE_COLORS.map((hex) => (
               <button
                 key={hex}
                 type="button"
                 onClick={() => setColor(hex)}
-                className={`w-7 h-7 rounded-full transition-transform ${
-                  color === hex ? 'ring-2 ring-white ring-offset-2 ring-offset-[#171A21] scale-110' : 'hover:scale-105'
+                className={`w-5 h-5 rounded-full transition-transform ${
+                  color === hex ? 'ring-2 ring-white ring-offset-2 ring-offset-[#2D3341] scale-110' : 'hover:scale-105'
                 }`}
                 style={{ backgroundColor: hex }}
                 aria-label={`Renk ${hex}`}
@@ -651,97 +877,105 @@ export function ProfileModal({
         </div>
 
         {error && (
-          <div className="px-3.5 py-2 text-xs text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg">
+          <div className="px-3 py-1.5 text-[11px] text-red-100 bg-red-500/20 border border-red-400/35 rounded-lg">
             {error}
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2 pt-2">
+        <div className="flex items-center justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-sm text-[#B7C0D1] hover:text-white hover:bg-[#252A35] rounded-lg transition-colors"
+            className="px-3 py-1.5 text-xs text-[#D1D8E5] hover:text-white hover:bg-[#3D4557] rounded-lg transition-colors"
           >
             Vazgeç
           </button>
           <button
             type="submit"
             disabled={busy}
-            className="px-4 py-2 text-sm font-medium bg-[#4F6BF6] hover:bg-[#425CE0] disabled:opacity-60 text-white rounded-lg transition-colors"
+            className="px-3.5 py-1.5 text-xs font-medium bg-[#5B73E8] hover:bg-[#4D64D8] disabled:opacity-60 text-white rounded-lg transition-colors"
           >
             {busy ? 'Kaydediliyor...' : 'Kaydet'}
           </button>
         </div>
       </form>
 
-      <div className="mt-5 pt-5 border-t border-[#2B313E] space-y-3">
+      {activeTheme && onChangeTheme && (
+        <div className="mt-3.5 pt-3 border-t border-[#3D4557] space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-white">Görünüm teması</h3>
+            <span className="text-[10.5px] text-[#94A0B5]">7 tema (açık &amp; koyu)</span>
+          </div>
+          <ThemePickerGrid activeTheme={activeTheme} onSelect={onChangeTheme} />
+        </div>
+      )}
+
+      <div className="mt-3.5 pt-3 border-t border-[#3D4557] space-y-2.5">
         {isElectron ? (
           <>
-            <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="min-w-0">
-                <h3 className="text-sm font-medium text-white">Uygulama &amp; Güncellemeler</h3>
-                <p className="text-xs text-[#8D96A8]">
-                  {`Yüklü: v${currentVersion || '...'}${latestServerVersion ? ` • Güncel: v${latestServerVersion}` : ''}`}
+                <h3 className="text-xs font-semibold text-white">Uygulama &amp; Güncellemeler</h3>
+                <p className="text-[11px] text-[#B0BACB] font-mono-tabular">
+                  {`Yüklü: v${currentVersion || '...'}${latestServerVersion ? ` · Güncel: v${latestServerVersion}` : ''}`}
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                 {desktopApp?.reloadApp && (
                   <button
                     type="button"
                     onClick={() => desktopApp.reloadApp?.()}
                     disabled={isCheckingOrBusy}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[#1B1F29] hover:bg-[#252B39] disabled:opacity-60 text-[#CBD3E1] border border-[#2C3344] rounded-lg transition-colors"
+                    className="px-2 py-1 text-[11px] font-medium bg-[#343B4A] hover:bg-[#3D4557] disabled:opacity-60 text-[#E5EAF2] border border-[#444D61] rounded-md transition-colors"
                   >
-                    <span>Arayüzü yenile</span>
+                    Yenile
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={handleCheckUpdates}
                   disabled={isCheckingOrBusy}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#222733] hover:bg-[#2C3242] disabled:opacity-60 text-white border border-[#323A4B] rounded-lg transition-colors shrink-0"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-[#343B4A] hover:bg-[#3D4557] disabled:opacity-60 text-white border border-[#444D61] rounded-md transition-colors shrink-0"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${updateState === 'checking' ? 'animate-spin' : ''}`} />
-                  <span>{updateState === 'checking' ? 'Kontrol ediliyor...' : 'Güncellemeleri kontrol et'}</span>
+                  <RefreshCw className={`w-3 h-3 ${updateState === 'checking' ? 'animate-spin' : ''}`} />
+                  <span>{updateState === 'checking' ? 'Bakılıyor...' : 'Kontrol et'}</span>
                 </button>
               </div>
             </div>
-            <p className="text-[11px] text-[#7D879C] leading-relaxed">
-              Sohbet ve ses yenilikleri sunucudan otomatik gelir. Yeni masaüstü sürümü çıktığında kurulum penceresi açmadan mevcut Duman’ın üzerine sessizce kurulur ve uygulama yeniden açılır.
-            </p>
+
             {latestSource === 'desktop-package' && (
-              <div className="px-3 py-2 text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg leading-relaxed">
-                Sunucu şu an GitHub’daki en son sürüm bilgisini alamadı (yedek sürüm gösteriliyor). Render ortamında <span className="font-mono">DESKTOP_EXE_URL</span> ve varsa eski <span className="font-mono">GITHUB_TOKEN</span> ayarlarını kontrol edin.
+              <div className="px-2.5 py-1.5 text-[11px] text-amber-100 bg-amber-500/15 border border-amber-400/35 rounded-lg leading-snug">
+                GitHub son sürüm bilgisi alınamadı (yedek sürüm gösteriliyor). Render ortamında <span className="font-mono">DESKTOP_EXE_URL</span> ve varsa eski <span className="font-mono">GITHUB_TOKEN</span> ayarlarını kontrol edin.
               </div>
             )}
 
             {updateState !== 'idle' && updateState !== 'checking' && (
               <div
-                className={`p-3 rounded-lg border text-xs space-y-2.5 ${
+                className={`p-2.5 rounded-lg border text-[11px] space-y-2 ${
                   updateState === 'error'
-                    ? 'bg-red-500/10 border-red-500/30 text-red-200'
+                    ? 'bg-red-500/15 border-red-400/35 text-red-100'
                     : updateState === 'available' || updateState === 'downloading' || updateState === 'installing'
-                    ? 'bg-[#4F6BF6]/10 border-[#4F6BF6]/30 text-[#DCE3FF]'
-                    : 'bg-[#111318] border-[#2B313E] text-[#B7C0D1]'
+                    ? 'bg-[#5B73E8]/15 border-[#5B73E8]/40 text-[#E5EAFF]'
+                    : 'bg-[#232732] border-[#444D61] text-[#D1D8E5]'
                 }`}
               >
-                {updateMessage && <p className="leading-relaxed">{updateMessage}</p>}
+                {updateMessage && <p className="leading-snug">{updateMessage}</p>}
 
                 {updateInfo?.notes && updateState === 'available' && (
-                  <p className="text-[11px] text-[#B7C0D1] whitespace-pre-line line-clamp-4">
+                  <p className="text-[10px] text-[#D1D8E5] whitespace-pre-line line-clamp-3">
                     {updateInfo.notes}
                   </p>
                 )}
 
                 {(updateState === 'downloading' || updateState === 'installing') && (
                   <div className="space-y-1">
-                    <div className="w-full h-1.5 bg-[#1E232F] rounded-full overflow-hidden">
+                    <div className="w-full h-1.5 bg-[#343B4A] rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-[#4F6BF6] transition-all duration-200"
+                        className="h-full bg-[#5B73E8] transition-all duration-200"
                         style={{ width: `${updateProgress}%` }}
                       />
                     </div>
-                    <div className="flex justify-between text-[11px] text-[#8D96A8]">
+                    <div className="flex justify-between text-[10px] text-[#B0BACB] font-mono-tabular">
                       <span>{updateState === 'installing' ? 'Kuruluyor...' : 'İndiriliyor'}</span>
                       <span>%{updateProgress}</span>
                     </div>
@@ -752,7 +986,7 @@ export function ProfileModal({
                   <button
                     type="button"
                     onClick={handleInstallUpdate}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#4F6BF6] hover:bg-[#425CE0] text-white rounded-lg transition-colors"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#5B73E8] hover:bg-[#4D64D8] text-white rounded-lg transition-colors"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>İndir ve otomatik kur</span>
@@ -762,16 +996,16 @@ export function ProfileModal({
             )}
           </>
         ) : (
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <h3 className="text-sm font-medium text-white">Uygulama sürümü</h3>
-              <p className="text-xs text-[#8D96A8]">
+              <h3 className="text-xs font-semibold text-white">Uygulama sürümü</h3>
+              <p className="text-[11px] text-[#B0BACB]">
                 {latestServerVersion
-                  ? `Duman Web • Güncel sürüm v${latestServerVersion}`
-                  : 'Duman Web • Güncel sürüm'}
+                  ? `Duman Web · Güncel v${latestServerVersion}`
+                  : 'Duman Web · Güncel sürüm'}
               </p>
             </div>
-            <span className="text-xs font-medium text-emerald-400 shrink-0">Güncel</span>
+            <span className="text-[11px] font-medium text-emerald-300 shrink-0">Güncel</span>
           </div>
         )}
       </div>

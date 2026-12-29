@@ -623,12 +623,32 @@ async function supabaseInsertChannel(channel: DbChannel): Promise<void> {
   }
 }
 
+async function supabaseUpdateChannel(channel: DbChannel): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase
+    .from('channels')
+    .update({ name: channel.name, topic: channel.topic })
+    .eq('id', channel.id);
+  if (error) {
+    console.error('Supabase kanal güncelleme hatası:', error.message);
+    throw error;
+  }
+}
+
 async function supabaseDeleteChannel(channelId: string): Promise<void> {
   if (!supabase) return;
   const { error } = await supabase.from('channels').delete().eq('id', channelId);
   if (error) {
     console.error('Supabase kanal silme hatası:', error.message);
     throw error;
+  }
+}
+
+async function supabaseDeleteChannelMessages(channelId: string): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.from('messages').delete().eq('channel_id', channelId);
+  if (error) {
+    console.error('Supabase kanal mesaj temizleme hatası:', error.message);
   }
 }
 
@@ -1110,7 +1130,26 @@ function clearVoiceReconnectTimer(socketId: string): void {
   }
 }
 
-function removeUserStaleEntriesFromAllRooms(userId: string, keepSocketId?: string): void {
+function clearVoiceChannelMessagesIfEmpty(channelId: string): void {
+  const channel = db.channels.find((c) => c.id === channelId && c.type === 'voice');
+  if (!channel) return;
+  const hadMessages = db.messages.some((m) => m.channelId === channelId);
+  db.messages = db.messages.filter((m) => m.channelId !== channelId);
+  if (hadMessages) {
+    persistDb();
+  }
+  void supabaseDeleteChannelMessages(channelId).catch(() => undefined);
+  if (channel.serverId) {
+    io.to(`server:${channel.serverId}`).emit('channel:cleared', { channelId });
+  }
+  io.to(`channel:${channelId}`).emit('channel:cleared', { channelId });
+}
+
+function removeUserStaleEntriesFromAllRooms(
+  userId: string,
+  keepSocketId?: string,
+  rejoiningChannelId?: string
+): void {
   for (const [channelId, members] of voiceRooms.entries()) {
     let changed = false;
     for (const [sid, state] of Array.from(members.entries())) {
@@ -1124,6 +1163,9 @@ function removeUserStaleEntriesFromAllRooms(userId: string, keepSocketId?: strin
     if (changed) {
       if (members.size === 0) {
         voiceRooms.delete(channelId);
+        if (channelId !== rejoiningChannelId) {
+          clearVoiceChannelMessagesIfEmpty(channelId);
+        }
       }
       io.emit('voice:update', {
         channelId,
@@ -1133,7 +1175,7 @@ function removeUserStaleEntriesFromAllRooms(userId: string, keepSocketId?: strin
   }
 }
 
-function removeSocketFromVoice(socket: Socket, immediate = true): void {
+function removeSocketFromVoice(socket: Socket, immediate = true, rejoiningChannelId?: string): void {
   clearVoiceReconnectTimer(socket.id);
   for (const [channelId, members] of voiceRooms.entries()) {
     const state = members.get(socket.id);
@@ -1145,6 +1187,9 @@ function removeSocketFromVoice(socket: Socket, immediate = true): void {
       members.delete(socket.id);
       if (members.size === 0) {
         voiceRooms.delete(channelId);
+        if (channelId !== rejoiningChannelId) {
+          clearVoiceChannelMessagesIfEmpty(channelId);
+        }
       }
       io.emit('voice:update', {
         channelId,
@@ -1169,6 +1214,7 @@ function removeSocketFromVoice(socket: Socket, immediate = true): void {
         room.delete(droppedSocketId);
         if (room.size === 0) {
           voiceRooms.delete(channelId);
+          clearVoiceChannelMessagesIfEmpty(channelId);
         }
         io.to(`voice:${channelId}`).emit('voice:peer-left', { socketId: droppedSocketId });
         io.emit('voice:update', {
@@ -1266,8 +1312,8 @@ io.on('connection', (socket) => {
     const currentUser = db.users.find((u) => u.id === userId);
     if (!channel || !currentUser || !canAccessChannel(userId, channel)) return;
 
-    removeSocketFromVoice(socket, true);
-    removeUserStaleEntriesFromAllRooms(userId, socket.id);
+    removeSocketFromVoice(socket, true, channelId);
+    removeUserStaleEntriesFromAllRooms(userId, socket.id, channelId);
 
     let room = voiceRooms.get(channelId);
     if (!room) {
@@ -1297,6 +1343,7 @@ io.on('connection', (socket) => {
     socket.join(`voice:${channelId}`);
 
     socket.emit('voice:peers', { channelId, peers: existingPeers });
+    socket.to(`voice:${channelId}`).emit('voice:peer-joined', { channelId, peer: memberState });
     io.emit('voice:update', { channelId, participants: Array.from(room.values()) });
   });
 
@@ -2289,7 +2336,7 @@ app.post('/api/servers', requireAuth, async (req: AuthedRequest, res) => {
       authorId: 'system',
       authorName: 'Duman',
       authorColor: server.color,
-      content: `${name} sunucusu oluşturuldu. Davet kodu: ${server.inviteCode}`,
+      content: `${name} sunucusu oluşturuldu. Davet kodu: ${server.inviteCode} — https://mini-discord-byvz.onrender.com/?invite=${server.inviteCode}`,
       attachment: null,
       replyToId: null,
       replyPreview: null,
@@ -2443,6 +2490,50 @@ app.post('/api/servers/:serverId/channels', requireAuth, async (req: AuthedReque
   }
 });
 
+app.patch('/api/channels/:channelId', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const channel = db.channels.find((c) => c.id === req.params.channelId);
+    if (!channel || channel.type === 'dm') {
+      res.status(404).json({ error: 'Kanal bulunamadı.' });
+      return;
+    }
+    const server = channel.serverId ? db.servers.find((s) => s.id === channel.serverId) : null;
+    if (!server || !server.memberIds.includes(req.user!.id)) {
+      res.status(403).json({ error: 'Bu kanala erişiminiz yok.' });
+      return;
+    }
+    if (server.ownerId !== 'system' && server.ownerId !== req.user!.id) {
+      res.status(403).json({ error: 'Kanalı düzenlemek için sunucu sahibi olmalısınız.' });
+      return;
+    }
+
+    const rawName = typeof req.body?.name === 'string' ? req.body.name : channel.name;
+    const name = normalizeChannelName(rawName, channel.type);
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Kanal adı en az 2 geçerli karakter olmalıdır.' });
+      return;
+    }
+    const topic =
+      typeof req.body?.topic === 'string'
+        ? req.body.topic.trim().slice(0, 120)
+        : channel.topic;
+
+    channel.name = name;
+    channel.topic = topic;
+
+    if (supabase) {
+      await supabaseUpdateChannel(channel);
+    }
+    persistDb();
+
+    io.to(`server:${server.id}`).emit('channel:updated', { channel });
+    res.json({ channel });
+  } catch (err) {
+    console.error('Channel update error:', err);
+    res.status(500).json({ error: 'Kanal güncellenemedi.' });
+  }
+});
+
 app.delete('/api/channels/:channelId', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const idx = db.channels.findIndex((c) => c.id === req.params.channelId);
@@ -2452,8 +2543,12 @@ app.delete('/api/channels/:channelId', requireAuth, async (req: AuthedRequest, r
     }
     const channel = db.channels[idx];
     const server = channel.serverId ? db.servers.find((s) => s.id === channel.serverId) : null;
-    if (!server || server.ownerId !== req.user!.id) {
-      res.status(403).json({ error: 'Kanalı yalnızca sunucu sahibi silebilir.' });
+    if (!server || !server.memberIds.includes(req.user!.id)) {
+      res.status(403).json({ error: 'Bu kanala erişiminiz yok.' });
+      return;
+    }
+    if (server.ownerId !== 'system' && server.ownerId !== req.user!.id) {
+      res.status(403).json({ error: 'Kanalı silmek için sunucu sahibi olmalısınız.' });
       return;
     }
     const serverChannels = db.channels.filter((c) => c.serverId === server.id && c.type === channel.type);
@@ -2464,6 +2559,19 @@ app.delete('/api/channels/:channelId', requireAuth, async (req: AuthedRequest, r
 
     if (supabase) {
       await supabaseDeleteChannel(channel.id);
+    }
+
+    // If a voice channel is deleted while occupied, cleanly eject participants
+    if (channel.type === 'voice') {
+      const room = voiceRooms.get(channel.id);
+      if (room) {
+        for (const sid of Array.from(room.keys())) {
+          clearVoiceReconnectTimer(sid);
+          io.sockets.sockets.get(sid)?.leave(`voice:${channel.id}`);
+        }
+        voiceRooms.delete(channel.id);
+        io.emit('voice:update', { channelId: channel.id, participants: [] });
+      }
     }
 
     db.channels.splice(idx, 1);
